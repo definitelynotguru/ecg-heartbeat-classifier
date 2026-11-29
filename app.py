@@ -37,7 +37,7 @@ from ecg_classifier.inference.predict import ECGPredictor
 st.set_page_config(
     page_title="ECG Heartbeat Classifier | MIT-BIH 1D CNN",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 CUSTOM_CSS = """
@@ -61,6 +61,13 @@ html, body, [class*="css"] {
   font-family: 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
   background-color: var(--dither-paper);
   color: var(--dither-ink);
+  overflow-x: hidden;
+}
+
+.block-container {
+  padding-top: 1.4rem;
+  padding-bottom: 2.5rem;
+  max-width: 1240px;
 }
 
 code, pre, .stMetricValue, .mono {
@@ -78,18 +85,27 @@ div[data-testid="stMetric"] {
   border: 1px solid var(--dither-border);
   border-radius: 6px;
   padding: 14px 16px;
+  min-width: 0;
 }
 
 div[data-testid="stMetricLabel"] {
   color: var(--dither-muted);
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+  white-space: normal;
+  line-height: 1.25;
 }
 
 div[data-testid="stMetricValue"] {
   color: var(--dither-ink);
-  font-size: 1.55rem;
+  font-size: clamp(1.2rem, 2.2vw, 1.55rem);
+  overflow-wrap: anywhere;
+}
+
+div[data-testid="stMetricDelta"] {
+  font-size: 0.78rem;
+  white-space: normal;
 }
 
 .research-banner {
@@ -98,14 +114,15 @@ div[data-testid="stMetricValue"] {
   border-left: 3px solid #D45B4B;
   border-radius: 4px;
   padding: 10px 14px;
-  margin-bottom: 18px;
-  font-size: 0.86rem;
+  margin-bottom: 14px;
+  font-size: 0.85rem;
+  line-height: 1.45;
   color: #D8CFC4;
 }
 
 .dither-divider {
   height: 4px;
-  margin: 18px 0;
+  margin: 16px 0;
   background-image: radial-gradient(var(--dither-border) 1px, transparent 1px);
   background-size: 4px 4px;
 }
@@ -119,26 +136,123 @@ div[data-testid="stMetricValue"] {
   font-weight: 600;
   letter-spacing: 0.03em;
 }
+
+/* Touch-friendly controls for phones and tablets */
+.stButton > button,
+div[data-baseweb="select"] > div,
+div[data-testid="stSegmentedControl"] button {
+  min-height: 44px;
+}
+
+div[data-testid="stHorizontalBlock"] {
+  gap: 0.75rem;
+}
+
+@media (max-width: 768px) {
+  .block-container {
+    padding-top: 0.75rem !important;
+    padding-left: 0.75rem !important;
+    padding-right: 0.75rem !important;
+    padding-bottom: 2rem !important;
+  }
+
+  div[data-testid="stMetric"] {
+    padding: 11px 12px;
+  }
+
+  div[data-testid="stMetricValue"] {
+    font-size: 1.25rem !important;
+  }
+
+  .research-banner {
+    font-size: 0.80rem;
+    padding: 9px 11px;
+  }
+
+  /* Keep dataframes scrollable horizontally without breaking page width */
+  div[data-testid="stDataFrame"] {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  /* Make segmented nav wrap cleanly on narrow screens */
+  div[data-testid="stSegmentedControl"] [role="radiogroup"] {
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+  }
+
+  h2, h3 {
+    font-size: 1.15rem !important;
+    line-height: 1.3 !important;
+  }
+}
 </style>
 """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 
 def render_dither_hero() -> None:
-    """Render a dithercn.dev-style WebGL ordered Bayer 4x4 dithered ECG pulse banner."""
+    """Render a responsive dithercn.dev-style Bayer 4x4 dithered ECG pulse banner."""
     html = """
-    <div style="position:relative;width:100%;height:118px;border:1px solid #292D2A;border-radius:6px;overflow:hidden;background:#0D0E0D;">
+    <style>
+      body { margin: 0; padding: 0; background: transparent; }
+      .hero-wrap {
+        position: relative;
+        width: 100%;
+        height: 122px;
+        border: 1px solid #292D2A;
+        border-radius: 6px;
+        overflow: hidden;
+        background: #0D0E0D;
+        box-sizing: border-box;
+      }
+      .hero-overlay {
+        position: relative;
+        z-index: 2;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        padding: 0 22px;
+        background: linear-gradient(90deg, rgba(13,14,13,0.94) 0%, rgba(13,14,13,0.72) 60%, rgba(13,14,13,0.24) 100%);
+      }
+      .hero-eyebrow {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: clamp(9px, 1.8vw, 11px);
+        letter-spacing: 0.11em;
+        color: #5EA896;
+        text-transform: uppercase;
+        margin-bottom: 4px;
+      }
+      .hero-title {
+        font-family: 'Space Grotesk', -apple-system, sans-serif;
+        font-size: clamp(17px, 4.2vw, 24px);
+        font-weight: 600;
+        color: #EAE6DF;
+        letter-spacing: -0.01em;
+        line-height: 1.18;
+      }
+      .hero-meta {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: clamp(10px, 2vw, 12px);
+        color: #9C978E;
+        margin-top: 5px;
+        line-height: 1.35;
+      }
+      @media (max-width: 560px) {
+        .hero-wrap { height: 118px; }
+        .hero-overlay {
+          padding: 0 14px;
+          background: linear-gradient(180deg, rgba(13,14,13,0.92) 0%, rgba(13,14,13,0.76) 100%);
+        }
+      }
+    </style>
+    <div class="hero-wrap">
       <canvas id="dither-ecg" style="position:absolute;inset:0;width:100%;height:100%;display:block;"></canvas>
-      <div style="position:relative;z-index:2;height:100%;display:flex;flex-direction:column;justify-content:center;padding:0 24px;background:linear-gradient(90deg, rgba(13,14,13,0.92) 0%, rgba(13,14,13,0.68) 55%, rgba(13,14,13,0.22) 100%);">
-        <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.12em;color:#5EA896;text-transform:uppercase;margin-bottom:4px;">
-          MIT-BIH ARRHYTHMIA DATABASE // STRICT INTER-PATIENT 1D CNN
-        </div>
-        <div style="font-family:'Space Grotesk',sans-serif;font-size:24px;font-weight:600;color:#EAE6DF;letter-spacing:-0.01em;">
-          ECG Heartbeat Morphology Classifier
-        </div>
-        <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#9C978E;margin-top:4px;">
-          360 Hz MLII // 256-sample R-peak window // AAMI 4-class (N, S, V, F) // 9,300 parameters
-        </div>
+      <div class="hero-overlay">
+        <div class="hero-eyebrow">MIT-BIH ARRHYTHMIA // STRICT INTER-PATIENT 1D CNN</div>
+        <div class="hero-title">ECG Heartbeat Morphology Classifier</div>
+        <div class="hero-meta">360 Hz MLII &bull; 256-sample beat &bull; AAMI (N, S, V, F) &bull; 9,300 params</div>
       </div>
     </div>
     <script>
@@ -164,8 +278,8 @@ def render_dither_hero() -> None:
       }
       function draw(t) {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const w = Math.max(300, Math.floor(canvas.clientWidth));
-        const h = Math.max(100, Math.floor(canvas.clientHeight));
+        const w = Math.max(240, Math.floor(canvas.clientWidth));
+        const h = Math.max(96, Math.floor(canvas.clientHeight));
         if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
           canvas.width = w * dpr;
           canvas.height = h * dpr;
@@ -174,13 +288,14 @@ def render_dither_hero() -> None:
         ctx.fillStyle = '#0D0E0D';
         ctx.fillRect(0, 0, w, h);
 
-        const cell = 3;
+        const cell = w < 480 ? 4 : 3;
+        const cycles = w < 480 ? 1.8 : 2.8;
         const phase = reduced ? 0.15 : (t * 0.00018);
         for (let gy = 0; gy < h; gy += cell) {
           const ny = 1.0 - (gy / h);
           for (let gx = 0; gx < w; gx += cell) {
             const nx = gx / w;
-            const waveY = 0.44 + 0.36 * ecgShape(nx * 2.8 - phase);
+            const waveY = 0.44 + 0.36 * ecgShape(nx * cycles - phase);
             const dist = Math.abs(ny - waveY);
             const glow = Math.exp(-dist * 11.0);
             const field = glow * (0.35 + 0.65 * nx);
@@ -193,11 +308,14 @@ def render_dither_hero() -> None:
         }
         if (!reduced) requestAnimationFrame(draw);
       }
+      if (window.ResizeObserver) {
+        new ResizeObserver(() => { if (reduced) draw(0); }).observe(canvas);
+      }
       requestAnimationFrame(draw);
     })();
     </script>
     """
-    components.html(html, height=126)
+    components.html(html, height=130)
 
 
 def render_disclaimer() -> None:
@@ -288,17 +406,21 @@ def main() -> None:
     render_dither_hero()
     render_disclaimer()
 
+    nav_options = ["Overview", "ECG Explorer", "Model Performance", "Prediction Demo"]
+    page = st.segmented_control(
+        "Section",
+        options=nav_options,
+        default="Overview",
+        label_visibility="collapsed",
+        selection_mode="single",
+    )
+    if page is None:
+        page = "Overview"
+
     with st.sidebar:
-        st.markdown("### Navigation")
-        page = st.radio(
-            "Section",
-            options=["Overview", "ECG Explorer", "Model Performance", "Prediction Demo"],
-            label_visibility="collapsed",
-        )
-        st.markdown('<div class="dither-divider"></div>', unsafe_allow_html=True)
         st.markdown("### Run Provenance")
         st.caption(f"Split: `{report['split_mode']}`")
-        st.caption(f"Subject overlap: `0` (201+202 isolated in train)")
+        st.caption("Subject overlap: `0` (201+202 isolated in train)")
         st.caption(f"Parameters: `{report['trainable_parameters']:,}`")
         st.caption(f"CPU latency: `{report['cpu_single_beat_latency']['median_ms']:.2f} ms/beat`")
         st.caption(f"Best val epoch: `{report['checkpoint_epoch']}`")
