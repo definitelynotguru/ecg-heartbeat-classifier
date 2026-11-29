@@ -1,0 +1,25 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Data (raw downloads and processed caches)
+data/
+
+# Experiment outputs (checkpoints, metrics, generated figures)
+artifacts/
+
+# OS and editor files
+.DS_Store
+.vscode/
+.idea/
+*.swp

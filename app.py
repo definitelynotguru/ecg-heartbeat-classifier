@@ -1,0 +1,618 @@
+"""Interactive scientific research dashboard for the ECG Heartbeat Classifier.
+
+Design system inspired by dithercn.dev: ordered Bayer 4x4 WebGL dither shader header,
+warm obsidian paper (#0D0E0D), alabaster ink (#EAE6DF), and restrained clinical-instrument
+accents (mineral sage #5EA896, warm ochre #D49A4A, vermilion #D45B4B, slate-plum #9B85B0).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import streamlit as st
+import streamlit.components.v1 as components
+from matplotlib.collections import LineCollection
+
+from ecg_classifier.config import load_config
+from ecg_classifier.data.annotations import CLASS_DESCRIPTIONS, CLASS_NAMES
+from ecg_classifier.data.dataset import BeatPartition, load_partition
+from ecg_classifier.evaluation.visualizations import (
+    BG_AX,
+    BG_FIG,
+    CLASS_COLORS,
+    GRID_COL,
+    TEXT_MAIN,
+    TEXT_MUTED,
+)
+from ecg_classifier.inference.gradcam import compute_gradcam_1d
+from ecg_classifier.inference.predict import ECGPredictor
+
+st.set_page_config(
+    page_title="ECG Heartbeat Classifier | MIT-BIH 1D CNN",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+CUSTOM_CSS = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+
+:root {
+  --dither-paper: #0D0E0D;
+  --dither-surface: #141615;
+  --dither-elevated: #1B1E1C;
+  --dither-border: #292D2A;
+  --dither-ink: #EAE6DF;
+  --dither-muted: #9C978E;
+  --accent-n: #5EA896;
+  --accent-s: #D49A4A;
+  --accent-v: #D45B4B;
+  --accent-f: #9B85B0;
+}
+
+html, body, [class*="css"] {
+  font-family: 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: var(--dither-paper);
+  color: var(--dither-ink);
+}
+
+code, pre, .stMetricValue, .mono {
+  font-family: 'IBM Plex Mono', monospace !important;
+  font-variant-numeric: tabular-nums;
+}
+
+section[data-testid="stSidebar"] {
+  background-color: #101211;
+  border-right: 1px solid var(--dither-border);
+}
+
+div[data-testid="stMetric"] {
+  background-color: var(--dither-surface);
+  border: 1px solid var(--dither-border);
+  border-radius: 6px;
+  padding: 14px 16px;
+}
+
+div[data-testid="stMetricLabel"] {
+  color: var(--dither-muted);
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+div[data-testid="stMetricValue"] {
+  color: var(--dither-ink);
+  font-size: 1.55rem;
+}
+
+.research-banner {
+  background-color: #161412;
+  border: 1px solid #3D2E27;
+  border-left: 3px solid #D45B4B;
+  border-radius: 4px;
+  padding: 10px 14px;
+  margin-bottom: 18px;
+  font-size: 0.86rem;
+  color: #D8CFC4;
+}
+
+.dither-divider {
+  height: 4px;
+  margin: 18px 0;
+  background-image: radial-gradient(var(--dither-border) 1px, transparent 1px);
+  background-size: 4px 4px;
+}
+
+.class-pill {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 3px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+</style>
+"""
+st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+
+
+def render_dither_hero() -> None:
+    """Render a dithercn.dev-style WebGL ordered Bayer 4x4 dithered ECG pulse banner."""
+    html = """
+    <div style="position:relative;width:100%;height:118px;border:1px solid #292D2A;border-radius:6px;overflow:hidden;background:#0D0E0D;">
+      <canvas id="dither-ecg" style="position:absolute;inset:0;width:100%;height:100%;display:block;"></canvas>
+      <div style="position:relative;z-index:2;height:100%;display:flex;flex-direction:column;justify-content:center;padding:0 24px;background:linear-gradient(90deg, rgba(13,14,13,0.92) 0%, rgba(13,14,13,0.68) 55%, rgba(13,14,13,0.22) 100%);">
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.12em;color:#5EA896;text-transform:uppercase;margin-bottom:4px;">
+          MIT-BIH ARRHYTHMIA DATABASE // STRICT INTER-PATIENT 1D CNN
+        </div>
+        <div style="font-family:'Space Grotesk',sans-serif;font-size:24px;font-weight:600;color:#EAE6DF;letter-spacing:-0.01em;">
+          ECG Heartbeat Morphology Classifier
+        </div>
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#9C978E;margin-top:4px;">
+          360 Hz MLII // 256-sample R-peak window // AAMI 4-class (N, S, V, F) // 9,300 parameters
+        </div>
+      </div>
+    </div>
+    <script>
+    (function() {
+      const canvas = document.getElementById('dither-ecg');
+      const ctx = canvas.getContext('2d');
+      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const bayer4 = [
+        [ 0/16,  8/16,  2/16, 10/16],
+        [12/16,  4/16, 14/16,  6/16],
+        [ 3/16, 11/16,  1/16,  9/16],
+        [15/16,  7/16, 13/16,  5/16]
+      ];
+      function ecgShape(u) {
+        const p = u - Math.floor(u);
+        let y = 0.0;
+        y += 0.12 * Math.exp(-Math.pow((p - 0.18) / 0.035, 2));
+        y -= 0.14 * Math.exp(-Math.pow((p - 0.30) / 0.012, 2));
+        y += 0.95 * Math.exp(-Math.pow((p - 0.34) / 0.014, 2));
+        y -= 0.28 * Math.exp(-Math.pow((p - 0.38) / 0.015, 2));
+        y += 0.24 * Math.exp(-Math.pow((p - 0.56) / 0.055, 2));
+        return y;
+      }
+      function draw(t) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(300, Math.floor(canvas.clientWidth));
+        const h = Math.max(100, Math.floor(canvas.clientHeight));
+        if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+          canvas.width = w * dpr;
+          canvas.height = h * dpr;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = '#0D0E0D';
+        ctx.fillRect(0, 0, w, h);
+
+        const cell = 3;
+        const phase = reduced ? 0.15 : (t * 0.00018);
+        for (let gy = 0; gy < h; gy += cell) {
+          const ny = 1.0 - (gy / h);
+          for (let gx = 0; gx < w; gx += cell) {
+            const nx = gx / w;
+            const waveY = 0.44 + 0.36 * ecgShape(nx * 2.8 - phase);
+            const dist = Math.abs(ny - waveY);
+            const glow = Math.exp(-dist * 11.0);
+            const field = glow * (0.35 + 0.65 * nx);
+            const threshold = bayer4[(gy / cell) & 3][(gx / cell) & 3];
+            if (field > threshold) {
+              ctx.fillStyle = dist < 0.045 ? '#5EA896' : '#2E4942';
+              ctx.fillRect(gx, gy, cell - 1, cell - 1);
+            }
+          }
+        }
+        if (!reduced) requestAnimationFrame(draw);
+      }
+      requestAnimationFrame(draw);
+    })();
+    </script>
+    """
+    components.html(html, height=126)
+
+
+def render_disclaimer() -> None:
+    st.markdown(
+        '<div class="research-banner">'
+        "<strong>Experimental Research Output Only.</strong> "
+        "This model classifies pre-segmented MIT-BIH beats around annotated R-peaks. "
+        "It is not a clinically validated diagnostic tool and cannot diagnose patients or detect heart conditions."
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+@st.cache_resource
+def load_assets() -> dict[str, Any]:
+    cfg = load_config("configs/default.yaml")
+    audit = json.loads(Path("data/metadata/dataset_audit.json").read_text(encoding="utf-8"))
+    eval_report = json.loads(Path("artifacts/metrics/test_evaluation.json").read_text(encoding="utf-8"))
+    history = json.loads(Path("artifacts/metrics/training_history.json").read_text(encoding="utf-8"))
+    ablations_path = Path("artifacts/metrics/validation_ablations.json")
+    ablations = json.loads(ablations_path.read_text(encoding="utf-8")) if ablations_path.exists() else []
+    test_part = load_partition(Path("data/processed/test.npz"))
+    preds_npz = np.load("artifacts/metrics/test_predictions.npz", allow_pickle=False)
+    predictor = ECGPredictor.from_checkpoint("artifacts/checkpoints/best_cnn1d.pt", device="cpu")
+    return {
+        "config": cfg,
+        "audit": audit,
+        "eval_report": eval_report,
+        "history": history,
+        "ablations": ablations,
+        "test_part": test_part,
+        "test_y_pred": preds_npz["y_pred"],
+        "test_probs": preds_npz["probs"],
+        "predictor": predictor,
+    }
+
+
+def plot_interactive_beat(
+    segment: np.ndarray,
+    cam: np.ndarray | None,
+    fs: int,
+    pre_samples: int,
+    title: str,
+    accent: str,
+) -> plt.Figure:
+    t_ms = (np.arange(segment.shape[0]) - pre_samples) * (1000.0 / fs)
+    fig, ax = plt.subplots(figsize=(9.2, 3.6), dpi=160)
+    fig.patch.set_facecolor(BG_FIG)
+    ax.set_facecolor(BG_AX)
+
+    if cam is not None:
+        points = np.array([t_ms, segment]).T.reshape(-1, 1, 2)
+        segs = np.concatenate([points[:-1], points[1:]], axis=1)
+        lc = LineCollection(segs, cmap="inferno", norm=plt.Normalize(0.0, 1.0), linewidth=2.3)
+        lc.set_array(cam[:-1])
+        ax.add_collection(lc)
+        ax.set_xlim(float(t_ms[0]), float(t_ms[-1]))
+        pad = 0.2 * max(1.0, float(segment.max() - segment.min()))
+        ax.set_ylim(float(segment.min()) - pad, float(segment.max()) + pad)
+    else:
+        ax.plot(t_ms, segment, color=accent, linewidth=2.1)
+
+    ax.axvline(0.0, color=TEXT_MUTED, linestyle="--", linewidth=1.0, alpha=0.75)
+    ax.text(6.0, float(segment.max()), "R-peak (0 ms)", color=TEXT_MUTED, fontsize=8.5, va="top")
+    ax.set_title(title, color=TEXT_MAIN, fontsize=11, fontweight="bold", pad=10)
+    ax.set_xlabel("Time Relative to Annotated R-Peak (ms)", color=TEXT_MUTED, fontsize=9.5)
+    ax.set_ylabel("Normalized Amplitude (z-score)", color=TEXT_MUTED, fontsize=9.5)
+    ax.tick_params(colors=TEXT_MUTED)
+    for spine in ax.spines.values():
+        spine.set_color(GRID_COL)
+    ax.grid(True, color=GRID_COL, linestyle="--", alpha=0.45)
+    fig.tight_layout()
+    return fig
+
+
+def main() -> None:
+    assets = load_assets()
+    cfg = assets["config"]
+    audit = assets["audit"]
+    report = assets["eval_report"]
+    history = assets["history"]
+    ablations = assets["ablations"]
+    test_part: BeatPartition = assets["test_part"]
+    test_y_pred: np.ndarray = assets["test_y_pred"]
+    test_probs: np.ndarray = assets["test_probs"]
+    predictor: ECGPredictor = assets["predictor"]
+
+    render_dither_hero()
+    render_disclaimer()
+
+    with st.sidebar:
+        st.markdown("### Navigation")
+        page = st.radio(
+            "Section",
+            options=["Overview", "ECG Explorer", "Model Performance", "Prediction Demo"],
+            label_visibility="collapsed",
+        )
+        st.markdown('<div class="dither-divider"></div>', unsafe_allow_html=True)
+        st.markdown("### Run Provenance")
+        st.caption(f"Split: `{report['split_mode']}`")
+        st.caption(f"Subject overlap: `0` (201+202 isolated in train)")
+        st.caption(f"Parameters: `{report['trainable_parameters']:,}`")
+        st.caption(f"CPU latency: `{report['cpu_single_beat_latency']['median_ms']:.2f} ms/beat`")
+        st.caption(f"Best val epoch: `{report['checkpoint_epoch']}`")
+
+    if page == "Overview":
+        overall = report["test_metrics_cnn"]["overall"]
+        ci = report["patient_bootstrap_ci"]["overall"]
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Held-Out Macro F1", f"{overall['macro_f1']:.3f}", f"95% CI [{ci['macro_f1']['ci_low']:.2f}, {ci['macro_f1']['ci_high']:.2f}]")
+        c2.metric("Balanced Accuracy", f"{overall['balanced_accuracy']:.3f}", f"95% CI [{ci['balanced_accuracy']['ci_low']:.2f}, {ci['balanced_accuracy']['ci_high']:.2f}]")
+        c3.metric("Matthews Corr (MCC)", f"{overall['mcc']:.3f}", f"95% CI [{ci['mcc']['ci_low']:.2f}, {ci['mcc']['ci_high']:.2f}]")
+        c4.metric("Extracted Beats", f"{audit['totals']['extracted_beats']:,}", "44 records / 43 subjects")
+
+        st.markdown('<div class="dither-divider"></div>', unsafe_allow_html=True)
+
+        col_l, col_r = st.columns([1.2, 1.0])
+        with col_l:
+            st.subheader("Subject-Disjoint Partition Summary")
+            rows = []
+            for p_name, label in (("train", "Train (18 rec, 17 subj)"), ("val", "Validation (5 rec, 5 subj)"), ("test", "Held-Out Test DS2_strict (21 rec, 21 subj)")):
+                p = audit["partitions"][p_name]
+                rows.append(
+                    {
+                        "Partition": label,
+                        "Total Beats": p["num_beats"],
+                        "N": p["class_counts"]["N"],
+                        "S": p["class_counts"]["S"],
+                        "V": p["class_counts"]["V"],
+                        "F": p["class_counts"]["F"],
+                    }
+                )
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+            st.subheader("AAMI 4-Class Mapping")
+            map_rows = [
+                {"Class": "N", "MIT-BIH Symbols": "N, L, R, e, j", "Meaning": CLASS_DESCRIPTIONS["N"]},
+                {"Class": "S", "MIT-BIH Symbols": "A, a, J, S", "Meaning": CLASS_DESCRIPTIONS["S"]},
+                {"Class": "V", "MIT-BIH Symbols": "V, E", "Meaning": CLASS_DESCRIPTIONS["V"]},
+                {"Class": "F", "MIT-BIH Symbols": "F", "Meaning": CLASS_DESCRIPTIONS["F"]},
+                {"Class": "Q (Excluded)", "MIT-BIH Symbols": "/, f, Q", "Meaning": f"Audited and excluded ({audit['totals']['excluded_q_annotations']} beats across 44 records)"},
+            ]
+            st.dataframe(pd.DataFrame(map_rows), use_container_width=True, hide_index=True)
+
+        with col_r:
+            st.subheader("Model Architecture & Training Config")
+            st.json(
+                {
+                    "architecture": "ECGCNN1D (3-block Conv1D + BN + ReLU + MaxPool + GAP + Dropout + Linear)",
+                    "input_shape": [1, cfg.data.window_length],
+                    "channels": list(cfg.model.channels),
+                    "kernel_sizes": list(cfg.model.kernel_sizes),
+                    "dropout": cfg.model.dropout,
+                    "trainable_parameters": report["trainable_parameters"],
+                    "bandpass_filter": f"{cfg.data.bandpass.lowcut_hz}-{cfg.data.bandpass.highcut_hz} Hz (order {cfg.data.bandpass.order}, enabled={cfg.data.bandpass.enabled})",
+                    "normalization": cfg.data.normalization,
+                    "imbalance_strategy": cfg.training.imbalance_strategy,
+                    "class_weights_train_only": history["class_weights"],
+                    "best_epoch": history["best_epoch"],
+                    "train_time_sec": history["total_train_seconds"],
+                }
+            )
+
+        if Path("artifacts/figures/class_distribution.png").exists():
+            st.image("artifacts/figures/class_distribution.png", use_container_width=True)
+
+    elif page == "ECG Explorer":
+        st.subheader("Held-Out Test Set (DS2_strict) Beat Explorer")
+        f1, f2, f3, f4 = st.columns([1.0, 1.0, 1.0, 1.2])
+        ref_filter = f1.selectbox("Reference Class", ["All", *CLASS_NAMES])
+        status_filter = f2.selectbox("Prediction Status", ["All", "Correct", "Misclassified"])
+        rec_options = ["All", *sorted(set(test_part.record_ids.tolist()))]
+        rec_filter = f3.selectbox("Recording ID", rec_options)
+        show_gradcam = f4.checkbox("Overlay 1D Grad-CAM Saliency", value=True)
+
+        mask = np.ones(len(test_part.y), dtype=bool)
+        if ref_filter != "All":
+            mask &= test_part.y == CLASS_NAMES.index(ref_filter)
+        if status_filter == "Correct":
+            mask &= test_y_pred == test_part.y
+        elif status_filter == "Misclassified":
+            mask &= test_y_pred != test_part.y
+        if rec_filter != "All":
+            mask &= test_part.record_ids == rec_filter
+
+        matching_indices = np.flatnonzero(mask)
+        if matching_indices.size == 0:
+            st.warning("No held-out beats match the current filter combination.")
+        else:
+            pos = st.slider(
+                f"Select Beat Example (1 to {matching_indices.size:,} matching beats)",
+                min_value=0,
+                max_value=int(matching_indices.size - 1),
+                value=0,
+            )
+            idx = int(matching_indices[pos])
+            seg = test_part.X[idx]
+            true_cls = CLASS_NAMES[int(test_part.y[idx])]
+            pred_cls = CLASS_NAMES[int(test_y_pred[idx])]
+            rec_id = str(test_part.record_ids[idx])
+            r_peak = int(test_part.r_peaks[idx])
+            raw_sym = str(test_part.raw_symbols[idx])
+            probs = test_probs[idx]
+            is_correct = true_cls == pred_cls
+
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Recording / R-Peak", f"Rec {rec_id}", f"sample {r_peak:,} ({r_peak/360.0:.1f}s)")
+            m2.metric("Reference Class", f"{true_cls} (raw '{raw_sym}')")
+            m3.metric("Model Prediction", pred_cls, f"{probs[int(test_y_pred[idx])]*100:.1f}% confidence")
+            m4.metric("Status", "Correct" if is_correct else "Misclassified")
+
+            cam = None
+            if show_gradcam:
+                cam, _, _ = compute_gradcam_1d(predictor.model, seg, target_class=int(test_y_pred[idx]))
+
+            fig = plot_interactive_beat(
+                segment=seg,
+                cam=cam,
+                fs=cfg.data.expected_fs,
+                pre_samples=cfg.data.pre_samples,
+                title=f"Record {rec_id} | Reference: {true_cls} | Predicted: {pred_cls}" + (" | 1D Grad-CAM Overlay" if show_gradcam else ""),
+                accent=CLASS_COLORS[true_cls],
+            )
+            st.pyplot(fig, use_container_width=True)
+            plt.close(fig)
+
+            prob_df = pd.DataFrame(
+                {
+                    "Class": list(CLASS_NAMES),
+                    "Description": [CLASS_DESCRIPTIONS[c] for c in CLASS_NAMES],
+                    "Probability": [float(probs[i]) for i in range(len(CLASS_NAMES))],
+                }
+            )
+            st.bar_chart(prob_df.set_index("Class")["Probability"], color="#5EA896", height=180)
+
+    elif page == "Model Performance":
+        st.subheader("Held-Out Test Results vs Reference Baselines (DS2_strict)")
+        cnn_o = report["test_metrics_cnn"]["overall"]
+        maj_o = report["baselines"]["majority"]["overall"]
+        lr_o = report["baselines"]["logistic_regression"]["overall"]
+
+        comp_df = pd.DataFrame(
+            [
+                {
+                    "Model": "ECGCNN1D (9,300 params)",
+                    "Accuracy": round(cnn_o["accuracy"], 4),
+                    "Macro F1": round(cnn_o["macro_f1"], 4),
+                    "Balanced Acc": round(cnn_o["balanced_accuracy"], 4),
+                    "MCC": round(cnn_o["mcc"], 4),
+                    "Macro Precision": round(cnn_o["macro_precision"], 4),
+                    "Macro Recall": round(cnn_o["macro_recall"], 4),
+                },
+                {
+                    "Model": "LogisticRegression (balanced)",
+                    "Accuracy": round(lr_o["accuracy"], 4),
+                    "Macro F1": round(lr_o["macro_f1"], 4),
+                    "Balanced Acc": round(lr_o["balanced_accuracy"], 4),
+                    "MCC": round(lr_o["mcc"], 4),
+                    "Macro Precision": round(lr_o["macro_precision"], 4),
+                    "Macro Recall": round(lr_o["macro_recall"], 4),
+                },
+                {
+                    "Model": "Majority-Class Baseline (N)",
+                    "Accuracy": round(maj_o["accuracy"], 4),
+                    "Macro F1": round(maj_o["macro_f1"], 4),
+                    "Balanced Acc": round(maj_o["balanced_accuracy"], 4),
+                    "MCC": round(maj_o["mcc"], 4),
+                    "Macro Precision": round(maj_o["macro_precision"], 4),
+                    "Macro Recall": round(maj_o["macro_recall"], 4),
+                },
+            ]
+        )
+        st.dataframe(comp_df, use_container_width=True, hide_index=True)
+
+        st.subheader("Per-Class Held-Out Metrics (with 21-Subject Bootstrap 95% F1 CI)")
+        per_cls_rows = []
+        ci_cls = report["patient_bootstrap_ci"]["per_class_f1"]
+        for c in CLASS_NAMES:
+            pc = report["test_metrics_cnn"]["per_class"][c]
+            per_cls_rows.append(
+                {
+                    "Class": c,
+                    "Support": pc["support"],
+                    "Precision": round(pc["precision"], 4),
+                    "Recall (Sensitivity)": round(pc["recall"], 4),
+                    "Specificity": round(pc["specificity"], 4),
+                    "F1-Score": round(pc["f1"], 4),
+                    "F1 95% Subject CI": f"[{ci_cls[c]['ci_low']:.3f}, {ci_cls[c]['ci_high']:.3f}]",
+                }
+            )
+        st.dataframe(pd.DataFrame(per_cls_rows), use_container_width=True, hide_index=True)
+
+        if ablations:
+            st.subheader("Validation-Only Ablation Study (Used for Model Selection)")
+            ab_df = pd.DataFrame(
+                [
+                    {
+                        "Experiment": a["name"],
+                        "Bandpass 0.5-40 Hz": a["bandpass_enabled"],
+                        "Imbalance Strategy": a["imbalance_strategy"],
+                        "Best Epoch": a["best_epoch"],
+                        "Val Macro F1": a["val_macro_f1"],
+                        "Val Bal Acc": a["val_balanced_accuracy"],
+                        "Val MCC": a["val_mcc"],
+                        "Val F1 (N/S/V/F)": f"{a['val_per_class_f1']['N']:.2f} / {a['val_per_class_f1']['S']:.2f} / {a['val_per_class_f1']['V']:.2f} / {a['val_per_class_f1']['F']:.2f}",
+                    }
+                    for a in ablations
+                ]
+            )
+            st.dataframe(ab_df, use_container_width=True, hide_index=True)
+
+        c1, c2 = st.columns(2)
+        if Path("artifacts/figures/confusion_matrix.png").exists():
+            c1.image("artifacts/figures/confusion_matrix.png", use_container_width=True)
+        if Path("artifacts/figures/per_class_metrics.png").exists():
+            c2.image("artifacts/figures/per_class_metrics.png", use_container_width=True)
+
+        c3, c4 = st.columns(2)
+        if Path("artifacts/figures/training_loss.png").exists():
+            c3.image("artifacts/figures/training_loss.png", use_container_width=True)
+        if Path("artifacts/figures/macro_f1_curve.png").exists():
+            c4.image("artifacts/figures/macro_f1_curve.png", use_container_width=True)
+
+        c5, c6 = st.columns(2)
+        if Path("artifacts/figures/correct_examples.png").exists():
+            c5.image("artifacts/figures/correct_examples.png", use_container_width=True)
+        if Path("artifacts/figures/misclassified_examples.png").exists():
+            c6.image("artifacts/figures/misclassified_examples.png", use_container_width=True)
+
+    elif page == "Prediction Demo":
+        st.subheader("Single-Beat CPU Inference Demo")
+        st.markdown(
+            """
+            **Input contract:**
+            - Expects a **single pre-segmented heartbeat** of length **256 samples** at **360 Hz** (`90` samples pre-R, `166` samples post-R, MLII lead).
+            - This tool does **not** run automatic R-peak detection on arbitrary raw multi-beat ECG recordings.
+            - Provide comma- or newline-separated numeric values (256 floats), upload a 1-column CSV/TXT file, or load a held-out sample beat below.
+            """
+        )
+
+        col_btn1, col_btn2, col_btn3, col_btn4 = st.columns(4)
+        sample_idx = None
+        for col, cname in zip((col_btn1, col_btn2, col_btn3, col_btn4), CLASS_NAMES):
+            if col.button(f"Load Held-Out {cname} Beat", use_container_width=True):
+                candidates = np.flatnonzero(test_part.y == CLASS_NAMES.index(cname))
+                if candidates.size > 0:
+                    st.session_state["demo_segment"] = test_part.X[int(candidates[0])].tolist()
+                    st.session_state["demo_note"] = f"Loaded held-out {cname} beat from Record {test_part.record_ids[int(candidates[0])]} (already bandpass-filtered and z-scored)."
+                    st.session_state["demo_needs_norm"] = False
+
+        uploaded = st.file_uploader("Or upload a 256-sample CSV/TXT beat file", type=["csv", "txt"])
+        if uploaded is not None:
+            raw_text = uploaded.read().decode("utf-8")
+            vals = [float(tok) for tok in raw_text.replace("\n", ",").split(",") if tok.strip()]
+            st.session_state["demo_segment"] = vals
+            st.session_state["demo_note"] = f"Uploaded {len(vals)} samples from {uploaded.name}."
+            st.session_state["demo_needs_norm"] = True
+
+        apply_zscore = st.checkbox(
+            "Apply per-window z-score normalization before inference",
+            value=bool(st.session_state.get("demo_needs_norm", False)),
+        )
+
+        default_vals = st.session_state.get("demo_segment", test_part.X[0].tolist())
+        text_val = st.text_area(
+            "256-sample beat vector (comma-separated floats)",
+            value=", ".join(f"{v:.5f}" for v in default_vals),
+            height=110,
+        )
+
+        if st.session_state.get("demo_note"):
+            st.caption(st.session_state["demo_note"])
+
+        if st.button("Run CPU Inference", type="primary"):
+            try:
+                parsed = np.array(
+                    [float(tok) for tok in text_val.replace("\n", ",").split(",") if tok.strip()],
+                    dtype=np.float32,
+                )
+            except ValueError as exc:
+                st.error(f"Could not parse numeric samples: {exc}")
+                return
+
+            if parsed.shape[0] != cfg.data.window_length:
+                st.error(
+                    f"Expected exactly {cfg.data.window_length} samples (360 Hz, 90 pre-R + 166 post-R), "
+                    f"received {parsed.shape[0]}."
+                )
+                return
+
+            pred = predictor.predict_segment(parsed, apply_zscore=apply_zscore, apply_bandpass=False)
+            normed_for_cam = (parsed - parsed.mean()) / (parsed.std() + 1e-8) if apply_zscore else parsed
+            cam, _, _ = compute_gradcam_1d(predictor.model, normed_for_cam, target_class=pred.predicted_idx)
+
+            r1, r2, r3 = st.columns(3)
+            r1.metric("Predicted Class", f"{pred.predicted_class}", CLASS_DESCRIPTIONS[pred.predicted_class])
+            r2.metric("Confidence", f"{pred.confidence*100:.2f}%")
+            r3.metric("CPU Latency", f"{pred.latency_ms:.2f} ms")
+
+            fig = plot_interactive_beat(
+                segment=normed_for_cam,
+                cam=cam,
+                fs=cfg.data.expected_fs,
+                pre_samples=cfg.data.pre_samples,
+                title=f"Predicted Class {pred.predicted_class} ({pred.confidence*100:.1f}%) with 1D Grad-CAM Attribution",
+                accent=CLASS_COLORS[pred.predicted_class],
+            )
+            st.pyplot(fig, use_container_width=True)
+            plt.close(fig)
+
+            prob_df = pd.DataFrame(
+                {"Class": list(CLASS_NAMES), "Probability": [pred.probabilities[c] for c in CLASS_NAMES]}
+            )
+            st.bar_chart(prob_df.set_index("Class")["Probability"], color="#5EA896", height=180)
+
+
+if __name__ == "__main__":
+    main()

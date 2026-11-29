@@ -1,0 +1,321 @@
+"""End-to-end dataset builder, disk caching, audit report, and PyTorch Dataset."""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections import Counter
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from torch.utils.data import Dataset
+
+from ecg_classifier.config import ExperimentConfig
+from ecg_classifier.data.annotations import CLASS_NAMES, audit_annotation_symbols
+from ecg_classifier.data.download import download_mitdb
+from ecg_classifier.data.preprocessing import bandpass_filter
+from ecg_classifier.data.records import load_mitdb_record
+from ecg_classifier.data.segmentation import segment_record_beats
+from ecg_classifier.data.splits import (
+    ALL_MITDB_RECORDS,
+    SplitDefinition,
+    get_split_definition,
+    record_to_subject,
+    verify_no_subject_overlap,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class BeatPartition:
+    X: np.ndarray  # float32, shape (N, L)
+    y: np.ndarray  # int64, shape (N,)
+    record_ids: np.ndarray  # str, shape (N,)
+    subject_ids: np.ndarray  # str, shape (N,)
+    r_peaks: np.ndarray  # int64, shape (N,)
+    raw_symbols: np.ndarray  # str, shape (N,)
+
+
+class ECGBeatDataset(Dataset):
+    """Lightweight PyTorch Dataset wrapping a preprocessed BeatPartition."""
+
+    def __init__(self, partition: BeatPartition) -> None:
+        self.X = torch.from_numpy(partition.X).unsqueeze(1)  # (N, 1, L)
+        self.y = torch.from_numpy(partition.y).long()
+
+    def __len__(self) -> int:
+        return int(self.y.shape[0])
+
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        return self.X[idx], self.y[idx]
+
+
+def save_partition(path: Path, partition: BeatPartition) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        path,
+        X=partition.X,
+        y=partition.y,
+        record_ids=partition.record_ids,
+        subject_ids=partition.subject_ids,
+        r_peaks=partition.r_peaks,
+        raw_symbols=partition.raw_symbols,
+    )
+
+
+def load_partition(path: Path) -> BeatPartition:
+    with np.load(path, allow_pickle=False) as data:
+        return BeatPartition(
+            X=data["X"].astype(np.float32),
+            y=data["y"].astype(np.int64),
+            record_ids=data["record_ids"],
+            subject_ids=data["subject_ids"],
+            r_peaks=data["r_peaks"].astype(np.int64),
+            raw_symbols=data["raw_symbols"],
+        )
+
+
+def _concat_partitions(items: list[BeatPartition], window_len: int) -> BeatPartition:
+    if not items:
+        return BeatPartition(
+            X=np.empty((0, window_len), dtype=np.float32),
+            y=np.empty((0,), dtype=np.int64),
+            record_ids=np.empty((0,), dtype="<U8"),
+            subject_ids=np.empty((0,), dtype="<U16"),
+            r_peaks=np.empty((0,), dtype=np.int64),
+            raw_symbols=np.empty((0,), dtype="<U4"),
+        )
+    return BeatPartition(
+        X=np.concatenate([p.X for p in items], axis=0),
+        y=np.concatenate([p.y for p in items], axis=0),
+        record_ids=np.concatenate([p.record_ids for p in items], axis=0),
+        subject_ids=np.concatenate([p.subject_ids for p in items], axis=0),
+        r_peaks=np.concatenate([p.r_peaks for p in items], axis=0),
+        raw_symbols=np.concatenate([p.raw_symbols for p in items], axis=0),
+    )
+
+
+def _partition_summary(partition: BeatPartition) -> dict[str, Any]:
+    counts = Counter(int(v) for v in partition.y)
+    return {
+        "num_beats": int(partition.y.shape[0]),
+        "num_records": len(set(partition.record_ids.tolist())),
+        "num_subjects": len(set(partition.subject_ids.tolist())),
+        "class_counts": {CLASS_NAMES[i]: int(counts.get(i, 0)) for i in range(len(CLASS_NAMES))},
+    }
+
+
+def _cache_is_valid(processed_dir: Path, metadata_dir: Path, expected_hash: str) -> bool:
+    manifest_path = metadata_dir / "cache_manifest.json"
+    if not manifest_path.exists():
+        return False
+    for name in ("train.npz", "val.npz", "test.npz"):
+        if not (processed_dir / name).exists():
+            return False
+    if not (metadata_dir / "dataset_audit.json").exists():
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    return manifest.get("preprocessing_hash") == expected_hash
+
+
+def prepare_datasets(
+    config: ExperimentConfig,
+    force_reprocess: bool = False,
+    download_if_missing: bool = True,
+) -> tuple[dict[str, BeatPartition], dict[str, Any]]:
+    """Download (if needed), audit, preprocess, split, and cache MIT-BIH partitions."""
+    raw_dir = Path(config.paths.raw_dir)
+    processed_dir = Path(config.paths.processed_dir)
+    metadata_dir = Path(config.paths.metadata_dir)
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    metadata_dir.mkdir(parents=True, exist_ok=True)
+
+    config_hash = config.preprocessing_hash()
+    if not force_reprocess and _cache_is_valid(processed_dir, metadata_dir, config_hash):
+        logger.info("Loaded valid cached datasets (hash=%s).", config_hash)
+        partitions = {
+            name: load_partition(processed_dir / f"{name}.npz")
+            for name in ("train", "val", "test")
+        }
+        audit = json.loads((metadata_dir / "dataset_audit.json").read_text(encoding="utf-8"))
+        return partitions, audit
+
+    download_summary: dict[str, list[str]] = {"already_present": [], "downloaded": [], "failed": []}
+    if download_if_missing:
+        download_summary = download_mitdb(raw_dir, records=ALL_MITDB_RECORDS)
+
+    split: SplitDefinition = get_split_definition(
+        mode=config.data.split_mode,
+        exclude_paced=config.data.exclude_paced_records,
+    )
+    if split.strict_subject_disjoint:
+        verify_no_subject_overlap(split)
+
+    partition_lookup: dict[str, str] = {}
+    for rec in split.train_records:
+        partition_lookup[rec] = "train"
+    for rec in split.val_records:
+        partition_lookup[rec] = "val"
+    for rec in split.test_records:
+        partition_lookup[rec] = "test"
+
+    buckets: dict[str, list[BeatPartition]] = {"train": [], "val": [], "test": []}
+    record_audits: list[dict[str, Any]] = []
+    failed_records: list[str] = list(download_summary["failed"])
+
+    total_excluded_q = 0
+    total_excluded_non_beat = 0
+    total_dropped_boundary = 0
+    total_padded_boundary = 0
+
+    for rec_id in ALL_MITDB_RECORDS:
+        subject_id = record_to_subject(rec_id)
+        if rec_id in split.excluded_records:
+            record_audits.append(
+                {
+                    "record_id": rec_id,
+                    "subject_id": subject_id,
+                    "partition": "excluded",
+                    "status": "excluded_paced",
+                    "reason": "Excluded per ANSI/AAMI EC57 paced recording recommendation.",
+                }
+            )
+            continue
+
+        part_name = partition_lookup.get(rec_id)
+        if part_name is None:
+            continue
+
+        try:
+            loaded = load_mitdb_record(
+                raw_dir=raw_dir,
+                record_id=rec_id,
+                expected_fs=config.data.expected_fs,
+                channel_priority=config.data.channel_priority,
+            )
+        except Exception as exc:
+            logger.error("Failed to load record %s: %s", rec_id, exc)
+            failed_records.append(rec_id)
+            record_audits.append(
+                {
+                    "record_id": rec_id,
+                    "subject_id": subject_id,
+                    "partition": part_name,
+                    "status": "load_failed",
+                    "error": str(exc),
+                }
+            )
+            continue
+
+        ann_audit = audit_annotation_symbols(loaded.annotation_symbols)
+        total_excluded_q += int(ann_audit["excluded_q_total"])
+        total_excluded_non_beat += int(ann_audit["excluded_non_beat_total"])
+
+        signal = loaded.signal
+        if config.data.bandpass.enabled:
+            signal = bandpass_filter(
+                signal,
+                fs=loaded.fs,
+                lowcut_hz=config.data.bandpass.lowcut_hz,
+                highcut_hz=config.data.bandpass.highcut_hz,
+                order=config.data.bandpass.order,
+            )
+
+        seg_res = segment_record_beats(
+            signal=signal,
+            annotation_samples=loaded.annotation_samples,
+            annotation_symbols=loaded.annotation_symbols,
+            pre_samples=config.data.pre_samples,
+            post_samples=config.data.post_samples,
+            boundary_mode=config.data.boundary_mode,
+            normalize=(config.data.normalization == "per_window_zscore"),
+        )
+        total_dropped_boundary += seg_res.dropped_boundary_count
+        total_padded_boundary += seg_res.padded_boundary_count
+
+        n_beats = int(seg_res.labels.shape[0])
+        buckets[part_name].append(
+            BeatPartition(
+                X=seg_res.segments,
+                y=seg_res.labels,
+                record_ids=np.full(n_beats, rec_id, dtype="<U8"),
+                subject_ids=np.full(n_beats, subject_id, dtype="<U16"),
+                r_peaks=seg_res.r_peaks,
+                raw_symbols=seg_res.raw_symbols,
+            )
+        )
+
+        record_audits.append(
+            {
+                "record_id": rec_id,
+                "subject_id": subject_id,
+                "partition": part_name,
+                "status": "loaded",
+                "fs": loaded.fs,
+                "duration_sec": round(loaded.duration_sec, 2),
+                "available_channels": list(loaded.available_channels),
+                "selected_channel": loaded.selected_channel,
+                "selected_channel_idx": loaded.selected_channel_idx,
+                "total_annotations": ann_audit["total_annotations"],
+                "usable_target_annotations": ann_audit["total_target_beats"],
+                "extracted_beats": n_beats,
+                "class_counts": ann_audit["target_counts"],
+                "excluded_q_total": ann_audit["excluded_q_total"],
+                "excluded_q_by_symbol": ann_audit["excluded_q_by_symbol"],
+                "excluded_non_beat_total": ann_audit["excluded_non_beat_total"],
+                "dropped_boundary_beats": seg_res.dropped_boundary_count,
+                "padded_boundary_beats": seg_res.padded_boundary_count,
+            }
+        )
+
+    partitions: dict[str, BeatPartition] = {}
+    for name in ("train", "val", "test"):
+        part = _concat_partitions(buckets[name], window_len=config.data.window_length)
+        partitions[name] = part
+        save_partition(processed_dir / f"{name}.npz", part)
+
+    overlaps = {k: sorted(v) for k, v in split.subject_overlaps().items()}
+    audit: dict[str, Any] = {
+        "preprocessing_hash": config_hash,
+        "split_mode": split.mode,
+        "strict_subject_disjoint": split.strict_subject_disjoint,
+        "split_notes": split.notes,
+        "subject_overlaps": overlaps,
+        "excluded_records": list(split.excluded_records),
+        "failed_records": sorted(set(failed_records)),
+        "download_summary": download_summary,
+        "preprocessing_config": asdict(config.data),
+        "partitions": {name: _partition_summary(partitions[name]) for name in ("train", "val", "test")},
+        "totals": {
+            "loaded_records": sum(1 for r in record_audits if r["status"] == "loaded"),
+            "excluded_records": sum(1 for r in record_audits if r["status"] == "excluded_paced"),
+            "failed_records": len(set(failed_records)),
+            "extracted_beats": sum(int(partitions[n].y.shape[0]) for n in ("train", "val", "test")),
+            "excluded_q_annotations": total_excluded_q,
+            "excluded_non_beat_annotations": total_excluded_non_beat,
+            "dropped_boundary_beats": total_dropped_boundary,
+            "padded_boundary_beats": total_padded_boundary,
+        },
+        "records": record_audits,
+    }
+
+    (metadata_dir / "dataset_audit.json").write_text(json.dumps(audit, indent=2), encoding="utf-8")
+    (metadata_dir / "cache_manifest.json").write_text(
+        json.dumps(
+            {
+                "preprocessing_hash": config_hash,
+                "config": config.to_dict(),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    return partitions, audit

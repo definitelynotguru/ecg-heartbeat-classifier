@@ -1,0 +1,40 @@
+seed: 42
+
+paths:
+  raw_dir: "data/raw/mitdb"
+  processed_dir: "data/processed"
+  metadata_dir: "data/metadata"
+  artifacts_dir: "artifacts"
+
+data:
+  expected_fs: 360
+  exclude_paced_records: true
+  paced_records: ["102", "104", "107", "217"]
+  channel_priority: ["MLII", "V5", "V2", "V1", "V4"]
+  pre_samples: 90
+  post_samples: 166
+  boundary_mode: "drop"
+  bandpass:
+    enabled: true
+    lowcut_hz: 0.5
+    highcut_hz: 40.0
+    order: 4
+  normalization: "per_window_zscore"
+  split_mode: "strict_inter_patient"
+
+model:
+  num_classes: 4
+  channels: [16, 32, 64]
+  kernel_sizes: [7, 5, 3]
+  dropout: 0.3
+
+training:
+  batch_size: 256
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  max_epochs: 30
+  early_stopping_patience: 7
+  lr_scheduler_patience: 3
+  lr_scheduler_factor: 0.5
+  imbalance_strategy: "inverse"
+  num_workers: 0
