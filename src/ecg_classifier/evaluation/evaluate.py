@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from ecg_classifier.config import ExperimentConfig
+from ecg_classifier.data.annotations import CLASS_NAMES
 from ecg_classifier.data.dataset import BeatPartition
 from ecg_classifier.evaluation.baselines import (
     evaluate_logistic_regression_baseline,
@@ -18,6 +19,7 @@ from ecg_classifier.evaluation.baselines import (
 )
 from ecg_classifier.evaluation.bootstrap import patient_bootstrap_ci
 from ecg_classifier.evaluation.metrics import compute_classification_metrics
+from ecg_classifier.evaluation.thresholds import tune_class_multipliers
 from ecg_classifier.evaluation.visualizations import (
     plot_class_distribution,
     plot_confusion_matrix,
@@ -32,20 +34,61 @@ from ecg_classifier.inference.predict import ECGPredictor
 logger = logging.getLogger(__name__)
 
 
+def _ec57_summary(metrics: dict[str, Any]) -> dict[str, dict[str, float | int]]:
+    """Return ANSI/AAMI EC57 Se (sensitivity) and +P (positive predictivity) per class."""
+    out: dict[str, dict[str, float | int]] = {}
+    for cls in CLASS_NAMES:
+        pc = metrics["per_class"][cls]
+        out[cls] = {
+            "support": int(pc["support"]),
+            "Se": round(float(pc["recall"]), 6),
+            "+P": round(float(pc["precision"]), 6),
+            "Sp": round(float(pc["specificity"]), 6),
+            "F1": round(float(pc["f1"]), 6),
+        }
+    return out
+
+
+def compute_leave_out_sensitivity(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    record_ids: np.ndarray,
+) -> dict[str, Any]:
+    """Report metrics excluding dominant minority records (232 for S, 213 for F)."""
+    subsets = {
+        "exclude_232": ("232",),
+        "exclude_213": ("213",),
+        "exclude_232_and_213": ("232", "213"),
+    }
+    results: dict[str, Any] = {}
+    for key, excluded in subsets.items():
+        mask = ~np.isin(record_ids, list(excluded))
+        if int(np.sum(mask)) == 0:
+            continue
+        m = compute_classification_metrics(y_true[mask], y_pred[mask])
+        results[key] = {
+            "excluded_records": list(excluded),
+            "num_beats": int(np.sum(mask)),
+            "overall": m["overall"],
+            "ec57": _ec57_summary(m),
+        }
+    return results
+
+
 def measure_cpu_inference_latency(
     predictor: ECGPredictor,
     sample_segment: np.ndarray,
+    sample_rr: np.ndarray | None = None,
     n_runs: int = 200,
 ) -> dict[str, float]:
     """Measure single-beat CPU inference latency (median and p95 in milliseconds)."""
-    # Warmup
     for _ in range(10):
-        predictor.predict_segment(sample_segment)
+        predictor.predict_segment(sample_segment, rr_features=sample_rr)
 
     latencies = []
     for _ in range(n_runs):
         t0 = time.perf_counter()
-        predictor.predict_segment(sample_segment)
+        predictor.predict_segment(sample_segment, rr_features=sample_rr)
         latencies.append((time.perf_counter() - t0) * 1000.0)
 
     arr = np.asarray(latencies, dtype=np.float64)
@@ -65,6 +108,7 @@ def evaluate_held_out_test(
     checkpoint_path: str | Path,
     history_path: str | Path | None = None,
     n_bootstrap: int = 1000,
+    tune_thresholds: bool = True,
 ) -> dict[str, Any]:
     """Evaluate the selected checkpoint once on the held-out test set and generate all figures."""
     artifacts_dir = Path(config.paths.artifacts_dir)
@@ -75,11 +119,38 @@ def evaluate_held_out_test(
 
     predictor = ECGPredictor.from_checkpoint(checkpoint_path, device="cpu")
     test_part = partitions["test"]
+    val_part = partitions["val"]
     train_part = partitions["train"]
 
+    class_multipliers: np.ndarray | None = None
+    val_threshold_info: dict[str, Any] | None = None
+    if tune_thresholds:
+        _, val_probs = predictor.predict_batch(val_part.X, rr_features=val_part.rr_features)
+        raw_val_preds = np.argmax(val_probs, axis=1)
+        raw_val_f1 = float(compute_classification_metrics(val_part.y, raw_val_preds)["overall"]["macro_f1"])
+        class_multipliers, tuned_val_f1 = tune_class_multipliers(val_part.y, val_probs)
+        val_threshold_info = {
+            "raw_val_macro_f1": round(raw_val_f1, 6),
+            "tuned_val_macro_f1": round(tuned_val_f1, 6),
+            "class_multipliers": {CLASS_NAMES[i]: round(float(class_multipliers[i]), 4) for i in range(len(CLASS_NAMES))},
+        }
+        logger.info(
+            "Validation threshold tuning: val Macro F1 %.4f -> %.4f (multipliers=%s)",
+            raw_val_f1,
+            tuned_val_f1,
+            val_threshold_info["class_multipliers"],
+        )
+
     logger.info("Running single held-out test evaluation on %d beats (%d subjects).", len(test_part.y), len(set(test_part.subject_ids.tolist())))
-    y_pred, probs = predictor.predict_batch(test_part.X)
-    cnn_metrics = compute_classification_metrics(test_part.y, y_pred)
+    y_pred_raw, probs = predictor.predict_batch(test_part.X, rr_features=test_part.rr_features)
+    cnn_metrics_raw = compute_classification_metrics(test_part.y, y_pred_raw)
+
+    if class_multipliers is not None:
+        y_pred = np.argmax(probs * class_multipliers[None, :], axis=1).astype(np.int64)
+        cnn_metrics = compute_classification_metrics(test_part.y, y_pred)
+    else:
+        y_pred = y_pred_raw
+        cnn_metrics = cnn_metrics_raw
 
     logger.info("Computing patient-level cluster bootstrap CIs (%d resamples).", n_bootstrap)
     bootstrap_ci = patient_bootstrap_ci(
@@ -90,11 +161,15 @@ def evaluate_held_out_test(
         seed=config.seed,
     )
 
+    ec57_per_class = _ec57_summary(cnn_metrics)
+    leave_out_sensitivity = compute_leave_out_sensitivity(test_part.y, y_pred, test_part.record_ids)
+
     logger.info("Evaluating reference baselines (MajorityClass and balanced LogisticRegression).")
     majority_metrics = evaluate_majority_baseline(train_part, test_part)
     logreg_metrics = evaluate_logistic_regression_baseline(train_part, test_part, seed=config.seed)
 
-    latency = measure_cpu_inference_latency(predictor, test_part.X[0], n_runs=200)
+    sample_rr = test_part.rr_features[0] if test_part.rr_features is not None else None
+    latency = measure_cpu_inference_latency(predictor, test_part.X[0], sample_rr=sample_rr, n_runs=200)
 
     # Save held-out test predictions for the interactive ECG Explorer dashboard.
     np.savez_compressed(
@@ -169,8 +244,14 @@ def evaluate_held_out_test(
         "checkpoint_epoch": predictor.checkpoint_info["epoch"],
         "checkpoint_val_macro_f1": predictor.checkpoint_info["val_macro_f1"],
         "trainable_parameters": predictor.model.count_trainable_parameters(),
+        "use_rr_features": predictor.model.num_rr_features > 0,
+        "num_rr_features": predictor.model.num_rr_features,
         "cpu_single_beat_latency": latency,
+        "val_threshold_tuning": val_threshold_info,
         "test_metrics_cnn": cnn_metrics,
+        "test_metrics_cnn_raw": cnn_metrics_raw,
+        "ec57_per_class": ec57_per_class,
+        "leave_out_sensitivity": leave_out_sensitivity,
         "patient_bootstrap_ci": bootstrap_ci,
         "baselines": {
             "majority": majority_metrics,

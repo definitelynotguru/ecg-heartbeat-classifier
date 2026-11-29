@@ -38,15 +38,16 @@ def main() -> None:
     assert seg_res.segments.shape[1] == 256, f"Unexpected window shape {seg_res.segments.shape}"
 
     x = torch.from_numpy(seg_res.segments[:16]).unsqueeze(1)
+    rr = torch.from_numpy(seg_res.rr_features[:16])
     y = torch.from_numpy(seg_res.labels[:16]).long()
 
-    model = ECGCNN1D(num_classes=4)
+    model = ECGCNN1D(num_classes=4, num_rr_features=6)
     opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
     loss_fn = torch.nn.CrossEntropyLoss()
 
     for _ in range(2):
         opt.zero_grad()
-        logits = model(x)
+        logits = model(x, rr)
         loss = loss_fn(logits, y)
         loss.backward()
         opt.step()
@@ -54,7 +55,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         ckpt = save_checkpoint(Path(tmpdir) / "smoke.pt", model, epoch=1, val_macro_f1=0.5)
         predictor = ECGPredictor.from_checkpoint(ckpt, device="cpu")
-        pred = predictor.predict_segment(seg_res.segments[0])
+        pred = predictor.predict_segment(seg_res.segments[0], rr_features=seg_res.rr_features[0])
         assert pred.predicted_class in ("N", "S", "V", "F")
         assert abs(sum(pred.probabilities.values()) - 1.0) < 1e-5
         print(

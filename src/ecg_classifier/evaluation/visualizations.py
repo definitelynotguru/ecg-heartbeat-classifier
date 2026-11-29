@@ -381,7 +381,8 @@ def plot_prediction_examples(
         pred_cls = CLASS_NAMES[int(y_pred[idx])]
         conf = float(probs[idx, int(y_pred[idx])])
         rec_id = str(partition.record_ids[idx])
-        cam, _, _ = compute_gradcam_1d(model, seg, target_class=int(y_pred[idx]))
+        rr_vec = partition.rr_features[idx] if partition.rr_features is not None else None
+        cam, _, _ = compute_gradcam_1d(model, seg, target_class=int(y_pred[idx]), rr_features=rr_vec)
 
         _plot_gradcam_waveform(ax, t_ms, seg, cam)
         status_color = "#5EA896" if correct else "#D45B4B"

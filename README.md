@@ -6,24 +6,25 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-5EA896?style=flat-square" alt="MIT License"/></a>
   <img src="https://img.shields.io/badge/python-3.11%2B-EAE6DF?style=flat-square&labelColor=141615" alt="Python 3.11+"/>
   <img src="https://img.shields.io/badge/pytorch-CPU--first-D49A4A?style=flat-square&labelColor=141615" alt="PyTorch CPU-first"/>
-  <img src="https://img.shields.io/badge/params-9%2C300-9B85B0?style=flat-square&labelColor=141615" alt="9,300 parameters"/>
-  <img src="https://img.shields.io/badge/tests-17%20passed-5EA896?style=flat-square&labelColor=141615" alt="17 tests passed"/>
+  <img src="https://img.shields.io/badge/params-9%2C336-9B85B0?style=flat-square&labelColor=141615" alt="9,336 parameters"/>
+  <img src="https://img.shields.io/badge/tests-20%20passed-5EA896?style=flat-square&labelColor=141615" alt="20 tests passed"/>
 </p>
 
-> **Research disclaimer:** This is a beat-level machine learning research project built on pre-annotated MIT-BIH recordings. It is **not** a medical device and cannot diagnose patients or replace a cardiologist.
+> **Research disclaimer:** This is a beat-level machine learning research project built on pre-annotated PhysioNet recordings. It is **not** a medical device and cannot diagnose patients or replace a cardiologist.
 
 ---
 
 ## What is this project?
 
-Every 24-hour heart monitor (Holter) records roughly **100,000 heartbeats** per person. Reading them by hand is slow, and most public ECG ML demos cheat by shuffling beats from the same patient into both training and test sets. When a model sees the same person in both sets, it memorizes that person's heartbeat shape instead of learning real arrhythmia patterns.
+Every 24-hour heart monitor (Holter) records roughly **100,000 heartbeats** per person. Most public ECG ML demos shuffle beats from the same patient into both training and test sets, so the model memorizes that person's heartbeat shape instead of learning real arrhythmia patterns.
 
-This project builds a **small, honest, CPU-first 1D CNN** that classifies single heartbeats on **completely unseen patients**:
+This project builds a **small, honest, CPU-first 1D CNN** that classifies single heartbeats on **completely unseen patients** and **unseen hospital databases**:
 
-- **Fast & tiny:** `9,300` trainable parameters (~37 KB), running at **`0.99 ms` per beat on a standard CPU**.
-- **Zero patient leakage:** Train, validation, and test splits share **0 people** — including keeping MIT-BIH records `201` and `202` (same patient) in the same split.
-- **Honest numbers:** Tested once on 21 unseen patients (`47,550` beats) with 1,000-resample patient-level bootstrap confidence intervals and 1D Grad-CAM explanations.
-- **Interactive dashboard:** A mobile-ready dark Streamlit app (`app.py`) with a live Bayer 4x4 dithered ECG oscilloscope, beat explorer, and single-beat inference demo.
+- **Fast and tiny:** `9,336` trainable parameters (~37 KB), running at **`0.84 ms` median per beat on a standard CPU**.
+- **Morphology + rhythm timing:** Combines a 256-sample beat waveform with **6 patient-normalized RR-interval features** (previous RR, next RR, local mean RR, and ratios normalized by each patient's causal running median).
+- **Zero patient leakage:** Train, validation, and test splits share **0 people**, including keeping MIT-BIH records `201` and `202` (same patient) in the same split.
+- **Cross-database verified:** Trained on MIT-BIH (`DS1_strict`) plus **SVDB** (78 records, resampled 128 to 360 Hz) and tested blind on **St Petersburg INCART** (32 unseen patients, 75 records, 175,806 beats, resampled 257 to 360 Hz).
+- **Interactive dashboard:** A mobile-ready dark Streamlit app (`app.py`) with a live Bayer 4x4 dithered ECG oscilloscope, 1D Grad-CAM beat explorer, and single-beat inference demo.
 
 ---
 
@@ -33,51 +34,60 @@ This project builds a **small, honest, CPU-first 1D CNN** that classifies single
   <img src="docs/figures/pipeline_architecture.png" alt="Signal preprocessing and 1D CNN architecture diagram" width="100%"/>
 </p>
 
-### 1. Clean the signal (no leakage)
-We download the official [MIT-BIH Arrhythmia Database](https://physionet.org/content/mitdb/1.0.0/) (360 Hz), drop the 4 paced recordings (`102, 104, 107, 217`), and always pick the **MLII** lead (even on record `114`, where MLII is channel 1 instead of channel 0). Each recording is filtered (`0.5–40 Hz` zero-phase Butterworth) to strip baseline drift and electrical noise, then sliced into **256-sample windows** (`90` samples before the R-peak, `166` samples after — ~711 ms total). Each beat is z-scored on its own so no test-set statistics ever leak into training.
+### 1. Clean the signal and extract timing (no leakage)
+We download the official [MIT-BIH Arrhythmia Database](https://physionet.org/content/mitdb/1.0.0/) (360 Hz), drop the 4 paced recordings (`102, 104, 107, 217`), and always pick the **MLII** lead (even on record `114`, where MLII is channel 1). Each recording is filtered (`0.5 to 40 Hz` zero-phase Butterworth) and sliced into **256-sample windows** (`90` samples before the R-peak, `166` samples after, ~711 ms). Each beat is z-scored on its own, and 6 RR-interval features (`pre_rr`, `post_rr`, `local_mean_rr`, and 3 ratios against each patient's causal 32-beat running median) are concatenated right before the linear head (`64 + 6 -> 4`).
 
 ### 2. Map beats into 4 AAMI groups
 
-| Group | What it means | MIT-BIH symbols | Held-out test beats |
+| Group | What it means | MIT-BIH symbols | Held-out `DS2_strict` beats |
 | :---: | :--- | :--- | ---: |
 | **`N`** | Normal or bundle-branch beat | `N, L, R, e, j` | 42,180 |
 | **`S`** | Supraventricular ectopic (early beat from upper chambers) | `A, a, J, S` | 1,782 |
 | **`V`** | Ventricular ectopic (PVC / wide abnormal beat from lower chambers) | `V, E` | 3,201 |
 | **`F`** | Fusion (a normal beat and ventricular beat firing together) | `F` | 387 |
 
-> **Why 4 classes instead of 5?** After dropping the 4 paced records per ANSI/AAMI EC57, only `15` unknown/paced (`Q`) beats remain across all 44 records — too few to train or evaluate reliably. Every excluded `Q` beat and `2,991` non-beat markers are still counted in `data/metadata/dataset_audit.json`.
+> **Why 4 classes instead of 5?** After dropping the 4 paced records per ANSI/AAMI EC57, only `15` unknown/paced (`Q`) beats remain across all 44 records, which is too few to train or evaluate reliably. Every excluded `Q` beat and `2,991` non-beat markers are audited in `data/metadata/dataset_audit.json`.
 
 ### 3. Split strictly by patient
-Most papers use the classic de Chazal split, which accidentally puts record `201` in train and record `202` in test — even though both recordings are the **same 68-year-old patient**. Our `strict_inter_patient` split keeps `201` and `202` together in train:
+Classic splits accidentally put record `201` in train and record `202` in test even though both belong to the **same 68-year-old patient**. Our `strict_inter_patient` split keeps `201` and `202` together in train:
 
 | Partition | Records | Unique people | Total beats | N | S | V | F |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Train** | 18 | 17 | 41,128 | 37,312 | 421 | 3,009 | 386 |
-| **Validation** | 5 | 5 | 12,001 | 10,596 | 578 | 798 | 29 |
-| **Held-out Test (`DS2_strict`)** | 21 | 21 | 47,550 | 42,180 | 1,782 | 3,201 | 387 |
-
-### 4. Handle severe class imbalance
-Over **90%** of beats are `N`. A standard loss function can ignore rare classes and still look "90% accurate." We tested 5 imbalance and filtering setups strictly on the validation set (`scripts/ablate.py`) before touching test data, and selected **inverse-frequency class weights** computed from training counts only (`[N: 0.020, S: 1.784, V: 0.250, F: 1.946]`).
+| **MIT-BIH Train** | 18 | 17 | 41,128 | 37,312 | 421 | 3,009 | 386 |
+| **MIT-BIH Validation** | 5 | 5 | 12,001 | 10,596 | 578 | 798 | 29 |
+| **MIT-BIH Held-out Test (`DS2_strict`)** | 21 | 21 | 47,550 | 42,180 | 1,782 | 3,201 | 387 |
+| **SVDB (Wave 2 train addition, 128 to 360 Hz)** | 78 | 78 | 184,436 | 162,276 | 12,196 | 9,941 | 23 |
+| **INCART (Wave 2 external test, 257 to 360 Hz)** | 75 | 32 | 175,806 | 153,620 | 1,959 | 20,008 | 219 |
 
 ---
 
-## Honest results on 21 unseen patients
+## Honest results: v1 baseline -> Wave 1 -> Wave 2 (cross-database)
 
 <p align="center">
   <img src="docs/figures/split_and_results_dither.png" alt="Held-out model comparison and per-class results in Bayer dither" width="100%"/>
 </p>
 
-### Model comparison (held-out `DS2_strict`, 47,550 beats)
+### Progression across unseen patients
 
-| Model | Accuracy | Macro F1 | Balanced Acc | MCC |
-| :--- | ---: | ---: | ---: | ---: |
-| **ECGCNN1D (9,300 params)** | 74.3% | **0.359** | **0.430** | **0.290** |
-| Logistic Regression (balanced) | 54.9% | 0.330 | 0.411 | 0.148 |
-| Majority Baseline (always predict `N`) | 88.7% | 0.235 | 0.250 | 0.000 |
+| Version & setup | Test set (unseen patients) | Accuracy | Macro F1 | Balanced Acc | MCC | `S` Se / +P | `V` Se / +P |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Majority baseline (always `N`) | MIT-BIH `DS2_strict` (21 pts) | 88.7% | 0.235 | 0.250 | 0.000 | 0.0% / 0.0% | 0.0% / 0.0% |
+| Logistic Regression (balanced) | MIT-BIH `DS2_strict` (21 pts) | 54.9% | 0.330 | 0.411 | 0.148 | 44.3% / 6.7% | 55.6% / 44.6% |
+| **v1 CNN** (morphology only, 9,300 params) | MIT-BIH `DS2_strict` (21 pts) | 74.3% | 0.359 | 0.430 | 0.290 | 2.6% / 0.8% | 92.6% / 42.0% |
+| **Wave 1 CNN** (+6 RR, sqrt-inv, val thresholds, 9,336 params) | MIT-BIH `DS2_strict` (21 pts) | **91.9%** | **0.494** | 0.486 | **0.591** | 15.5% / 15.6% | 82.1% / **90.4%** |
+| **Wave 2 CNN** (MIT-BIH + SVDB, 9,336 params) | MIT-BIH `DS2_strict` (21 pts) | 90.2% | 0.481 | 0.524 | 0.580 | **21.2%** / **19.3%** | **94.8%** / 65.1% |
+| **Wave 2 CNN** (MIT-BIH + SVDB, 9,336 params) | **External INCART (32 unseen pts)** | 87.4% | 0.491 | **0.691** | **0.637** | **89.7%** / 16.0% | **89.0%** / 63.6% |
 
-- **95% patient-level bootstrap CIs for `ECGCNN1D`:** Macro F1 `[0.280, 0.425]`, Balanced Acc `[0.387, 0.485]`, MCC `[0.078, 0.515]`.
-- **Where the 1D CNN shines:** Ventricular ectopic (`V`) beats have a distinct wide shape, so the model catches **`92.6%` of unseen `V` beats** at **`90.8%` specificity** (`F1 = 0.578`).
-- **Where a single-beat CNN struggles (and why):** `S` recall is `2.6%` (`F1 = 0.013`) and `F` recall is `0.3%` (`F1 = 0.002`). Supraventricular (`S`) beats look almost identical to normal beats in shape — doctors spot them by **timing** (they arrive early), which a single-beat cutout cannot see. Fusion (`F`) beats are concentrated in single patients (`362` of `387` test `F` beats come from record `213` alone).
+### Single-patient sensitivity audit (leave-out Records 232 and 213)
+In MIT-BIH `DS2_strict`, two patients dominate minority counts: **Record 232** holds `1,382` of `1,782` `S` beats (mostly sustained atrial rhythm) and **Record 213** holds `362` of `387` `F` beats. Reporting both full and leave-out numbers keeps one recording from hiding real behavior:
+
+| Model | Subset | Accuracy | MCC | `S` Sensitivity (Se) | `S` Positive Predictivity (+P) |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| Wave 1 (MIT-BIH only) | Exclude 232 & 213 | 95.0% | 0.716 | 42.2% | 9.5% |
+| Wave 2 (MIT-BIH + SVDB) | Exclude 232 & 213 | 93.1% | 0.690 | **80.9%** | 16.4% |
+
+- **External INCART 95% patient-level bootstrap CIs (32 patients):** Accuracy `[81.6%, 92.7%]`, Balanced Acc `[58.6%, 73.9%]`, MCC `[0.522, 0.756]`.
+- **Why `F` (Fusion) stays near floor:** MIT-BIH validation has only `29` `F` beats, `SVDB` has only `23`, and `362/387` `DS2_strict` `F` beats come from Record `213`. On external INCART (`219` `F` beats across 32 patients), Wave 2 catches `10.5%` of `F` beats (`0.018` F1).
 
 ### Confusion matrix & 1D Grad-CAM explanations
 
@@ -87,7 +97,7 @@ Over **90%** of beats are `N`. A standard loss function can ignore rare classes 
     <td width="54%"><img src="docs/figures/correct_examples.png" alt="1D Grad-CAM waveform explanations"/></td>
   </tr>
   <tr>
-    <td align="center"><sub>Held-out confusion matrix (counts + recall %)</sub></td>
+    <td align="center"><sub>Held-out Wave 1 confusion matrix (counts + recall %)</sub></td>
     <td align="center"><sub>1D Grad-CAM highlighting which parts of the beat drove each prediction</sub></td>
   </tr>
 </table>
@@ -107,23 +117,27 @@ pip install -e ".[dev]"
 Run the full pipeline end to end:
 
 ```bash
-# 1. Download, audit, filter, cut beats, and cache splits
+# 1. Download MIT-BIH, audit, filter, extract 6 RR features, and cache splits
 python scripts/prepare_data.py --config configs/default.yaml
 
-# 2. Train the 9,300-param 1D CNN on CPU (~2 min)
+# 2. Train the 9,336-param RR-aware 1D CNN on CPU (~4 min)
 python scripts/train.py --config configs/default.yaml
 
-# 3. Evaluate once on the 21 unseen test patients + generate all 8 charts
+# 3. Evaluate once on DS2_strict (with validation threshold tuning, EC57, leave-out-232/213, 1,000-resample CIs)
 python scripts/evaluate.py --config configs/default.yaml --n-bootstrap 1000
 
-# 4. Launch the mobile-ready interactive dashboard
+# 4. Optional Wave 2: prepare SVDB + INCART (360 Hz) and run cross-database evaluation
+python scripts/prepare_external_dbs.py
+python scripts/train_cross_db.py
+
+# 5. Launch the mobile-ready interactive dashboard
 streamlit run app.py
 ```
 
-Run tests & smoke check:
+Run tests and smoke check:
 
 ```bash
-pytest -v                       # 17 unit tests (splits, AAMI, filtering, model, metrics)
+pytest -v                       # 20 unit tests (splits, AAMI, filtering, causal RR, model, metrics)
 python scripts/smoke_test.py    # End-to-end load -> train -> checkpoint -> predict check
 ```
 
@@ -134,31 +148,31 @@ python scripts/smoke_test.py    # End-to-end load -> train -> checkpoint -> pred
 ```text
 ecg-heartbeat-classifier/
 ├── app.py                     # Mobile-friendly dark Streamlit dashboard + Bayer dither hero
-├── configs/default.yaml       # Single source of truth for splits, filter, and training settings
+├── configs/default.yaml       # Single source of truth for splits, filter, RR features, and training
 ├── src/ecg_classifier/
-│   ├── data/                  # WFDB download, MLII lead selection, AAMI map, strict splits, cache
-│   ├── models/cnn1d.py        # 9,300-parameter PyTorch 1D CNN (raw logits)
-│   ├── training/              # Training loop, class weights, early stopping, checkpoints
-│   ├── evaluation/            # Metrics, baselines, patient bootstrap CIs, matplotlib charts
+│   ├── data/                  # WFDB download, MLII selection, causal RR features, SVDB/INCART loaders
+│   ├── models/cnn1d.py        # 9,336-parameter PyTorch 1D CNN (morphology + 6 RR scalars)
+│   ├── training/              # Training loop, sqrt-inverse & focal losses, early stopping, checkpoints
+│   ├── evaluation/            # EC57 Se/+P, leave-out-232/213, val threshold tuning, patient bootstrap CIs
 │   └── inference/             # Single-beat CPU predictor + 1D Grad-CAM attribution
-├── scripts/                   # CLI entry points (prepare_data, ablate, train, evaluate, smoke_test)
-├── tests/                     # 17 automated pytest checks
+├── scripts/                   # prepare_data, ablate, ablate_v2, train, evaluate, prepare_external_dbs, train_cross_db, smoke_test
+├── tests/                     # 20 automated pytest checks
 ├── RESEARCH.md                # Full biomedical & ML literature review
 └── IMPLEMENTATION_PLAN.md     # Engineering spec and data contracts
 ```
 
 ---
 
-## Known limitations & clear next steps
+## Known limitations
 
-1. **Add RR-interval timing features** (time to previous/next beat and local heart-rate ratio) — this is the single biggest upgrade for `S` and `F` beat detection.
-2. **Pre-annotated R-peaks only** — inference expects an already-cut 256-sample beat at 360 Hz (no standalone QRS detector bundled).
-3. **Single-lead (MLII) input** — adding the second precordial lead in MIT-BIH would give extra spatial context for fusion and ventricular beats.
+1. **One-beat lookahead in `post_rr`:** Patient RR normalization is strictly causal (running median of past 32 beats), while `post_rr` reads the interval to the next annotated beat (a 1-beat delay in streaming use).
+2. **Pre-annotated R-peaks only:** Inference expects an already-cut 256-sample beat at 360 Hz rather than bundling a standalone QRS detector.
+3. **Fusion (`F`) beats remain sparse:** Reliable `F` classification requires larger multi-center fusion cohorts and multi-lead context.
 
 ---
 
 ## License & references
 
 - **Code:** [MIT License](LICENSE)
-- **Dataset:** MIT-BIH Arrhythmia Database via PhysioNet ([ODC-By 1.0](https://physionet.org/content/mitdb/1.0.0/))
+- **Datasets:** MIT-BIH Arrhythmia Database ([ODC-By 1.0](https://physionet.org/content/mitdb/1.0.0/)), MIT-BIH Supraventricular Arrhythmia Database ([SVDB](https://physionet.org/content/svdb/1.0.0/)), St Petersburg INCART 12-lead Arrhythmia Database ([INCART](https://physionet.org/content/incartdb/1.0.0/)) via PhysioNet.
 - **Key papers:** Moody & Mark (2001, *IEEE EMBM*) · ANSI/AAMI EC57 · de Chazal et al. (2004, *IEEE TBME*) · Luz et al. (2016, *CMPB*) · See [`RESEARCH.md`](RESEARCH.md) for full citations and methodology notes.

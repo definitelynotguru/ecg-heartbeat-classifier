@@ -58,10 +58,18 @@ def evaluate_loader(
     all_preds: list[np.ndarray] = []
     all_targets: list[np.ndarray] = []
 
-    for x_batch, y_batch in loader:
-        x_batch = x_batch.to(device)
-        y_batch = y_batch.to(device)
-        logits = model(x_batch)
+    for batch in loader:
+        if len(batch) == 3:
+            x_batch, rr_batch, y_batch = batch
+            x_batch = x_batch.to(device)
+            rr_batch = rr_batch.to(device)
+            y_batch = y_batch.to(device)
+            logits = model(x_batch, rr_batch)
+        else:
+            x_batch, y_batch = batch
+            x_batch = x_batch.to(device)
+            y_batch = y_batch.to(device)
+            logits = model(x_batch)
         loss = criterion(logits, y_batch)
         batch_size = int(y_batch.shape[0])
         total_loss += float(loss.item()) * batch_size
@@ -92,8 +100,9 @@ def train_model(
         # Small 1D CNN batches are faster without multi-thread synchronization overhead.
         torch.set_num_threads(min(2, torch.get_num_threads()))
 
-    train_ds = ECGBeatDataset(train_part)
-    val_ds = ECGBeatDataset(val_part)
+    use_rr = bool(config.model.use_rr_features and config.model.num_rr_features > 0)
+    train_ds = ECGBeatDataset(train_part, use_rr_features=use_rr)
+    val_ds = ECGBeatDataset(val_part, use_rr_features=use_rr)
 
     use_sampler = config.training.imbalance_strategy == "weighted_sampler"
     if use_sampler:
@@ -131,6 +140,7 @@ def train_model(
         channels=config.model.channels,
         kernel_sizes=config.model.kernel_sizes,
         dropout=config.model.dropout,
+        num_rr_features=config.model.num_rr_features if use_rr else 0,
     ).to(device)
     n_params = model.count_trainable_parameters()
 
@@ -178,12 +188,19 @@ def train_model(
         train_preds: list[np.ndarray] = []
         train_targets: list[np.ndarray] = []
 
-        for x_batch, y_batch in train_loader:
-            x_batch = x_batch.to(device)
-            y_batch = y_batch.to(device)
-
+        for batch in train_loader:
             optimizer.zero_grad(set_to_none=True)
-            logits = model(x_batch)
+            if len(batch) == 3:
+                x_batch, rr_batch, y_batch = batch
+                x_batch = x_batch.to(device)
+                rr_batch = rr_batch.to(device)
+                y_batch = y_batch.to(device)
+                logits = model(x_batch, rr_batch)
+            else:
+                x_batch, y_batch = batch
+                x_batch = x_batch.to(device)
+                y_batch = y_batch.to(device)
+                logits = model(x_batch)
             loss = criterion(logits, y_batch)
             loss.backward()
             optimizer.step()

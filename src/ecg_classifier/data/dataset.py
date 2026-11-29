@@ -18,6 +18,7 @@ from ecg_classifier.data.annotations import CLASS_NAMES, audit_annotation_symbol
 from ecg_classifier.data.download import download_mitdb
 from ecg_classifier.data.preprocessing import bandpass_filter
 from ecg_classifier.data.records import load_mitdb_record
+from ecg_classifier.data.rr_features import NUM_RR_FEATURES, compute_record_rr_features
 from ecg_classifier.data.segmentation import segment_record_beats
 from ecg_classifier.data.splits import (
     ALL_MITDB_RECORDS,
@@ -38,24 +39,39 @@ class BeatPartition:
     subject_ids: np.ndarray  # str, shape (N,)
     r_peaks: np.ndarray  # int64, shape (N,)
     raw_symbols: np.ndarray  # str, shape (N,)
+    rr_features: np.ndarray | None = None  # float32, shape (N, 6)
 
 
 class ECGBeatDataset(Dataset):
     """Lightweight PyTorch Dataset wrapping a preprocessed BeatPartition."""
 
-    def __init__(self, partition: BeatPartition) -> None:
+    def __init__(self, partition: BeatPartition, use_rr_features: bool = False) -> None:
         self.X = torch.from_numpy(partition.X).unsqueeze(1)  # (N, 1, L)
         self.y = torch.from_numpy(partition.y).long()
+        self.use_rr_features = bool(use_rr_features)
+        if self.use_rr_features:
+            if partition.rr_features is None:
+                raise ValueError("use_rr_features=True requires partition.rr_features to be populated.")
+            self.rr = torch.from_numpy(partition.rr_features.astype(np.float32))
+        else:
+            self.rr = None
 
     def __len__(self) -> int:
         return int(self.y.shape[0])
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, ...]:
+        if self.use_rr_features and self.rr is not None:
+            return self.X[idx], self.rr[idx], self.y[idx]
         return self.X[idx], self.y[idx]
 
 
 def save_partition(path: Path, partition: BeatPartition) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    rr = (
+        partition.rr_features.astype(np.float32)
+        if partition.rr_features is not None
+        else np.zeros((partition.y.shape[0], NUM_RR_FEATURES), dtype=np.float32)
+    )
     np.savez_compressed(
         path,
         X=partition.X,
@@ -64,11 +80,22 @@ def save_partition(path: Path, partition: BeatPartition) -> None:
         subject_ids=partition.subject_ids,
         r_peaks=partition.r_peaks,
         raw_symbols=partition.raw_symbols,
+        rr_features=rr,
     )
 
 
 def load_partition(path: Path) -> BeatPartition:
     with np.load(path, allow_pickle=False) as data:
+        if "rr_features" in data.files:
+            rr = data["rr_features"].astype(np.float32)
+        else:
+            # Backwards-compatible fallback for older caches without rr_features.
+            r_peaks = data["r_peaks"].astype(np.int64)
+            rec_ids = data["record_ids"]
+            rr = np.zeros((r_peaks.shape[0], NUM_RR_FEATURES), dtype=np.float32)
+            for rec in sorted(set(rec_ids.tolist())):
+                idx = np.flatnonzero(rec_ids == rec)
+                rr[idx] = compute_record_rr_features(r_peaks[idx], fs=360)
         return BeatPartition(
             X=data["X"].astype(np.float32),
             y=data["y"].astype(np.int64),
@@ -76,6 +103,7 @@ def load_partition(path: Path) -> BeatPartition:
             subject_ids=data["subject_ids"],
             r_peaks=data["r_peaks"].astype(np.int64),
             raw_symbols=data["raw_symbols"],
+            rr_features=rr,
         )
 
 
@@ -88,6 +116,7 @@ def _concat_partitions(items: list[BeatPartition], window_len: int) -> BeatParti
             subject_ids=np.empty((0,), dtype="<U16"),
             r_peaks=np.empty((0,), dtype=np.int64),
             raw_symbols=np.empty((0,), dtype="<U4"),
+            rr_features=np.empty((0, NUM_RR_FEATURES), dtype=np.float32),
         )
     return BeatPartition(
         X=np.concatenate([p.X for p in items], axis=0),
@@ -96,6 +125,15 @@ def _concat_partitions(items: list[BeatPartition], window_len: int) -> BeatParti
         subject_ids=np.concatenate([p.subject_ids for p in items], axis=0),
         r_peaks=np.concatenate([p.r_peaks for p in items], axis=0),
         raw_symbols=np.concatenate([p.raw_symbols for p in items], axis=0),
+        rr_features=np.concatenate(
+            [
+                p.rr_features
+                if p.rr_features is not None
+                else np.zeros((p.y.shape[0], NUM_RR_FEATURES), dtype=np.float32)
+                for p in items
+            ],
+            axis=0,
+        ),
     )
 
 
@@ -236,6 +274,7 @@ def prepare_datasets(
             post_samples=config.data.post_samples,
             boundary_mode=config.data.boundary_mode,
             normalize=(config.data.normalization == "per_window_zscore"),
+            fs=loaded.fs,
         )
         total_dropped_boundary += seg_res.dropped_boundary_count
         total_padded_boundary += seg_res.padded_boundary_count
@@ -249,6 +288,7 @@ def prepare_datasets(
                 subject_ids=np.full(n_beats, subject_id, dtype="<U16"),
                 r_peaks=seg_res.r_peaks,
                 raw_symbols=seg_res.raw_symbols,
+                rr_features=seg_res.rr_features,
             )
         )
 

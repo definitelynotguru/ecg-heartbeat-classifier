@@ -9,9 +9,9 @@ from torch import nn
 
 
 class ECGCNN1D(nn.Module):
-    """Lightweight 3-block 1D CNN operating directly on fixed-length ECG segments.
+    """Lightweight 3-block 1D CNN operating on fixed-length ECG segments and optional RR timing.
 
-    Input shape: (batch_size, 1, window_length)
+    Input shape: (batch_size, 1, window_length), optional rr_features: (batch_size, num_rr_features)
     Output shape: (batch_size, num_classes) raw logits compatible with CrossEntropyLoss.
     """
 
@@ -21,15 +21,19 @@ class ECGCNN1D(nn.Module):
         channels: Sequence[int] = (16, 32, 64),
         kernel_sizes: Sequence[int] = (7, 5, 3),
         dropout: float = 0.3,
+        num_rr_features: int = 0,
     ) -> None:
         super().__init__()
         if len(channels) != len(kernel_sizes) or len(channels) < 1:
             raise ValueError("channels and kernel_sizes must be non-empty sequences of equal length.")
+        if num_rr_features < 0:
+            raise ValueError(f"num_rr_features must be >= 0, got {num_rr_features}.")
 
         self.num_classes = int(num_classes)
         self.channels = tuple(int(c) for c in channels)
         self.kernel_sizes = tuple(int(k) for k in kernel_sizes)
         self.dropout_p = float(dropout)
+        self.num_rr_features = int(num_rr_features)
 
         blocks: list[nn.Module] = []
         in_ch = 1
@@ -48,19 +52,30 @@ class ECGCNN1D(nn.Module):
 
         self.features = nn.Sequential(*blocks)
         self.global_pool = nn.AdaptiveAvgPool1d(1)
+        self.rr_norm = nn.BatchNorm1d(self.num_rr_features) if self.num_rr_features > 0 else None
         self.classifier = nn.Sequential(
-            nn.Flatten(),
             nn.Dropout(p=self.dropout_p),
-            nn.Linear(in_ch, self.num_classes),
+            nn.Linear(in_ch + self.num_rr_features, self.num_classes),
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, rr_features: torch.Tensor | None = None) -> torch.Tensor:
         if x.ndim == 2:
             x = x.unsqueeze(1)
         if x.ndim != 3 or x.shape[1] != 1:
             raise ValueError(f"Expected input tensor of shape (B, 1, L) or (B, L), got {tuple(x.shape)}.")
         h = self.features(x)
-        h = self.global_pool(h)
+        h = self.global_pool(h).flatten(1)
+        if self.num_rr_features > 0:
+            if rr_features is None:
+                raise ValueError(
+                    f"Model expects rr_features of shape (B, {self.num_rr_features}), received None."
+                )
+            if rr_features.ndim != 2 or rr_features.shape[1] != self.num_rr_features:
+                raise ValueError(
+                    f"Expected rr_features of shape (B, {self.num_rr_features}), got {tuple(rr_features.shape)}."
+                )
+            assert self.rr_norm is not None
+            h = torch.cat([h, self.rr_norm(rr_features)], dim=1)
         return self.classifier(h)
 
     def count_trainable_parameters(self) -> int:
@@ -72,4 +87,5 @@ class ECGCNN1D(nn.Module):
             "channels": list(self.channels),
             "kernel_sizes": list(self.kernel_sizes),
             "dropout": self.dropout_p,
+            "num_rr_features": self.num_rr_features,
         }

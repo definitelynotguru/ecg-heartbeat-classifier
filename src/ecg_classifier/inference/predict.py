@@ -12,6 +12,7 @@ import torch.nn.functional as F
 
 from ecg_classifier.data.annotations import CLASS_NAMES
 from ecg_classifier.data.preprocessing import bandpass_filter, normalize_window_zscore
+from ecg_classifier.data.rr_features import DEFAULT_RR_FEATURES
 from ecg_classifier.models.cnn1d import ECGCNN1D
 from ecg_classifier.training.checkpoints import load_checkpoint
 
@@ -33,16 +34,28 @@ class ECGPredictor:
         model: ECGCNN1D,
         checkpoint_info: dict[str, object],
         device: str = "cpu",
+        class_multipliers: np.ndarray | None = None,
     ) -> None:
         self.device = torch.device(device)
         self.model = model.to(self.device)
         self.model.eval()
         self.checkpoint_info = checkpoint_info
+        if class_multipliers is not None:
+            self.class_multipliers: np.ndarray | None = np.asarray(class_multipliers, dtype=np.float32)
+        else:
+            meta = checkpoint_info.get("metadata", {}) if isinstance(checkpoint_info, dict) else {}
+            saved_mult = meta.get("class_multipliers") if isinstance(meta, dict) else None
+            self.class_multipliers = np.asarray(saved_mult, dtype=np.float32) if saved_mult is not None else None
 
     @classmethod
-    def from_checkpoint(cls, path: str | Path, device: str = "cpu") -> "ECGPredictor":
+    def from_checkpoint(
+        cls,
+        path: str | Path,
+        device: str = "cpu",
+        class_multipliers: np.ndarray | None = None,
+    ) -> "ECGPredictor":
         model, info = load_checkpoint(path, device=device)
-        return cls(model=model, checkpoint_info=info, device=device)
+        return cls(model=model, checkpoint_info=info, device=device, class_multipliers=class_multipliers)
 
     @torch.no_grad()
     def predict_segment(
@@ -51,6 +64,7 @@ class ECGPredictor:
         apply_zscore: bool = False,
         apply_bandpass: bool = False,
         fs: int = 360,
+        rr_features: np.ndarray | None = None,
     ) -> BeatPrediction:
         """Predict heartbeat class for a single pre-segmented 1D ECG window."""
         t0 = time.perf_counter()
@@ -61,9 +75,17 @@ class ECGPredictor:
             arr = normalize_window_zscore(arr)
 
         x = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0).to(self.device)
-        logits = self.model(x)
+        if self.model.num_rr_features > 0:
+            rr_arr = DEFAULT_RR_FEATURES if rr_features is None else np.asarray(rr_features, dtype=np.float32).reshape(-1)
+            rr_t = torch.from_numpy(rr_arr).unsqueeze(0).to(self.device)
+            logits = self.model(x, rr_t)
+        else:
+            logits = self.model(x)
         probs = F.softmax(logits, dim=1).cpu().numpy()[0]
-        pred_idx = int(np.argmax(probs))
+        if self.class_multipliers is not None:
+            pred_idx = int(np.argmax(probs * self.class_multipliers))
+        else:
+            pred_idx = int(np.argmax(probs))
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
         return BeatPrediction(
@@ -79,20 +101,38 @@ class ECGPredictor:
         self,
         segments: np.ndarray,
         batch_size: int = 512,
+        rr_features: np.ndarray | None = None,
+        class_multipliers: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Predict class indices and probability matrix for an array of shape (N, L)."""
         arr = np.asarray(segments, dtype=np.float32)
         if arr.ndim != 2:
             raise ValueError(f"Expected 2D array (N, L), got shape {arr.shape}.")
 
+        rr_arr: np.ndarray | None = None
+        if self.model.num_rr_features > 0:
+            if rr_features is None:
+                rr_arr = np.tile(DEFAULT_RR_FEATURES, (arr.shape[0], 1))
+            else:
+                rr_arr = np.asarray(rr_features, dtype=np.float32)
+
         probs_chunks: list[np.ndarray] = []
         n = arr.shape[0]
         for start in range(0, n, batch_size):
             batch = torch.from_numpy(arr[start : start + batch_size]).unsqueeze(1).to(self.device)
-            logits = self.model(batch)
+            if rr_arr is not None:
+                rr_b = torch.from_numpy(rr_arr[start : start + batch_size]).to(self.device)
+                logits = self.model(batch, rr_b)
+            else:
+                logits = self.model(batch)
             probs = F.softmax(logits, dim=1).cpu().numpy()
             probs_chunks.append(probs)
 
         all_probs = np.concatenate(probs_chunks, axis=0) if probs_chunks else np.empty((0, len(CLASS_NAMES)), dtype=np.float32)
-        preds = np.argmax(all_probs, axis=1).astype(np.int64) if all_probs.shape[0] else np.empty((0,), dtype=np.int64)
+        mult = self.class_multipliers if class_multipliers is None else np.asarray(class_multipliers, dtype=np.float32)
+        if all_probs.shape[0]:
+            scores = all_probs * mult[None, :] if mult is not None else all_probs
+            preds = np.argmax(scores, axis=1).astype(np.int64)
+        else:
+            preds = np.empty((0,), dtype=np.int64)
         return preds, all_probs

@@ -27,6 +27,8 @@ model:
   channels: [16, 32, 64]
   kernel_sizes: [7, 5, 3]
   dropout: 0.3
+  use_rr_features: true
+  num_rr_features: 6
 
 training:
   batch_size: 256
@@ -36,5 +38,5 @@ training:
   early_stopping_patience: 7
   lr_scheduler_patience: 3
   lr_scheduler_factor: 0.5
-  imbalance_strategy: "inverse"
+  imbalance_strategy: "sqrt_inverse"
   num_workers: 0

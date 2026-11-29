@@ -25,7 +25,8 @@ def extract_real_beat_payload() -> dict[str, object]:
     candidates = np.flatnonzero((test_part.record_ids == "200") & (test_part.y == 0))
     idx = int(candidates[12]) if candidates.size > 12 else 0
     seg = test_part.X[idx].astype(np.float64)
-    cam, pred_idx, _ = compute_gradcam_1d(predictor.model, seg.astype(np.float32))
+    rr_vec = test_part.rr_features[idx] if test_part.rr_features is not None else None
+    cam, pred_idx, _ = compute_gradcam_1d(predictor.model, seg.astype(np.float32), rr_features=rr_vec)
 
     # Normalize beat smoothly into [0, 1] for canvas plotting
     s_min, s_max = float(seg.min()), float(seg.max())
@@ -234,7 +235,7 @@ def build_html(payload: dict[str, object]) -> str:
 
       <div class="specs">
         <div class="spec-item">
-          <span class="spec-val">9,300</span>
+          <span class="spec-val">9,336</span>
           <span class="spec-lbl">Parameters</span>
         </div>
         <div class="spec-item">

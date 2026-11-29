@@ -337,6 +337,8 @@ def load_assets() -> dict[str, Any]:
     history = json.loads(Path("artifacts/metrics/training_history.json").read_text(encoding="utf-8"))
     ablations_path = Path("artifacts/metrics/validation_ablations.json")
     ablations = json.loads(ablations_path.read_text(encoding="utf-8")) if ablations_path.exists() else []
+    cross_db_path = Path("artifacts/metrics/cross_db_evaluation.json")
+    cross_db = json.loads(cross_db_path.read_text(encoding="utf-8")) if cross_db_path.exists() else None
     test_part = load_partition(Path("data/processed/test.npz"))
     preds_npz = np.load("artifacts/metrics/test_predictions.npz", allow_pickle=False)
     predictor = ECGPredictor.from_checkpoint("artifacts/checkpoints/best_cnn1d.pt", device="cpu")
@@ -346,6 +348,7 @@ def load_assets() -> dict[str, Any]:
         "eval_report": eval_report,
         "history": history,
         "ablations": ablations,
+        "cross_db": cross_db,
         "test_part": test_part,
         "test_y_pred": preds_npz["y_pred"],
         "test_probs": preds_npz["probs"],
@@ -398,6 +401,7 @@ def main() -> None:
     report = assets["eval_report"]
     history = assets["history"]
     ablations = assets["ablations"]
+    cross_db = assets["cross_db"]
     test_part: BeatPartition = assets["test_part"]
     test_y_pred: np.ndarray = assets["test_y_pred"]
     test_probs: np.ndarray = assets["test_probs"]
@@ -533,7 +537,8 @@ def main() -> None:
 
             cam = None
             if show_gradcam:
-                cam, _, _ = compute_gradcam_1d(predictor.model, seg, target_class=int(test_y_pred[idx]))
+                rr_vec = test_part.rr_features[idx] if test_part.rr_features is not None else None
+                cam, _, _ = compute_gradcam_1d(predictor.model, seg, target_class=int(test_y_pred[idx]), rr_features=rr_vec)
 
             fig = plot_interactive_beat(
                 segment=seg,
@@ -611,6 +616,48 @@ def main() -> None:
                 }
             )
         st.dataframe(pd.DataFrame(per_cls_rows), use_container_width=True, hide_index=True)
+
+        if report.get("leave_out_sensitivity"):
+            st.subheader("Single-Patient Sensitivity Audit (Leave-Out Records 232 & 213)")
+            lo_rows = []
+            for key, info in report["leave_out_sensitivity"].items():
+                lo_rows.append(
+                    {
+                        "Subset": key,
+                        "Beats": info["num_beats"],
+                        "Accuracy": round(info["overall"]["accuracy"], 4),
+                        "Macro F1": round(info["overall"]["macro_f1"], 4),
+                        "MCC": round(info["overall"]["mcc"], 4),
+                        "S Se": round(info["ec57"]["S"]["Se"], 4),
+                        "S +P": round(info["ec57"]["S"]["+P"], 4),
+                        "V Se": round(info["ec57"]["V"]["Se"], 4),
+                        "V +P": round(info["ec57"]["V"]["+P"], 4),
+                    }
+                )
+            st.dataframe(pd.DataFrame(lo_rows), use_container_width=True, hide_index=True)
+
+        if cross_db is not None:
+            st.subheader("Wave 2 Cross-Database Evaluation (Train: MIT-BIH DS1 + SVDB)")
+            cdb_rows = []
+            for label, block in (
+                ("MIT-BIH DS2_strict (21 unseen pts)", cross_db["mitdb_ds2_strict"]),
+                ("External INCART (32 unseen pts, 257->360 Hz)", cross_db["external_incart"]),
+            ):
+                ov = block["metrics_tuned"]["overall"]
+                ec = block["ec57_tuned"]
+                cdb_rows.append(
+                    {
+                        "Test Set": label,
+                        "Beats": block["num_beats"],
+                        "Accuracy": round(ov["accuracy"], 4),
+                        "Macro F1": round(ov["macro_f1"], 4),
+                        "Bal Acc": round(ov["balanced_accuracy"], 4),
+                        "MCC": round(ov["mcc"], 4),
+                        "S Se / +P": f"{ec['S']['Se']*100:.1f}% / {ec['S']['+P']*100:.1f}%",
+                        "V Se / +P": f"{ec['V']['Se']*100:.1f}% / {ec['V']['+P']*100:.1f}%",
+                    }
+                )
+            st.dataframe(pd.DataFrame(cdb_rows), use_container_width=True, hide_index=True)
 
         if ablations:
             st.subheader("Validation-Only Ablation Study (Used for Model Selection)")

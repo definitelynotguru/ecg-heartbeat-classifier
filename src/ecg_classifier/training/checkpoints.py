@@ -44,6 +44,7 @@ def load_checkpoint(
         channels=tuple(int(c) for c in model_cfg["channels"]),
         kernel_sizes=tuple(int(k) for k in model_cfg["kernel_sizes"]),
         dropout=float(model_cfg["dropout"]),
+        num_rr_features=int(model_cfg.get("num_rr_features", 0)),
     )
     model.load_state_dict(payload["model_state_dict"])
     model.to(device)

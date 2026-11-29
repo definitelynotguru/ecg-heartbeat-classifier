@@ -6,6 +6,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from ecg_classifier.data.rr_features import DEFAULT_RR_FEATURES
 from ecg_classifier.models.cnn1d import ECGCNN1D
 
 
@@ -14,6 +15,7 @@ def compute_gradcam_1d(
     segment: np.ndarray,
     target_class: int | None = None,
     device: torch.device | str = "cpu",
+    rr_features: np.ndarray | None = None,
 ) -> tuple[np.ndarray, int, np.ndarray]:
     """Compute a normalized [0, 1] 1D Grad-CAM saliency map for a single beat segment.
 
@@ -25,6 +27,10 @@ def compute_gradcam_1d(
         raise ValueError(f"Expected 1D beat segment, got shape {arr.shape}.")
 
     x = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0).to(device)  # (1, 1, L)
+    rr_t: torch.Tensor | None = None
+    if model.num_rr_features > 0:
+        rr_arr = DEFAULT_RR_FEATURES if rr_features is None else np.asarray(rr_features, dtype=np.float32).reshape(-1)
+        rr_t = torch.from_numpy(rr_arr).unsqueeze(0).to(device)
     activations: list[torch.Tensor] = []
     gradients: list[torch.Tensor] = []
 
@@ -40,7 +46,7 @@ def compute_gradcam_1d(
     h_bwd = target_layer.register_full_backward_hook(bwd_hook)
     try:
         model.zero_grad(set_to_none=True)
-        logits = model(x)
+        logits = model(x, rr_t) if rr_t is not None else model(x)
         probs = F.softmax(logits, dim=1).detach().cpu().numpy()[0]
         pred_idx = int(np.argmax(probs))
         cls_idx = pred_idx if target_class is None else int(target_class)

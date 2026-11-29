@@ -13,10 +13,10 @@ venv/
 .ruff_cache/
 
 # Data (raw downloads and processed caches)
-data/
+/data/
 
 # Experiment outputs (checkpoints, metrics, generated figures)
-artifacts/
+/artifacts/
 
 # OS and editor files
 .DS_Store

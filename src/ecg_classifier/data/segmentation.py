@@ -6,8 +6,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ecg_classifier.data.annotations import map_symbol_to_target
+from ecg_classifier.data.annotations import map_symbol_to_aami, map_symbol_to_target
 from ecg_classifier.data.preprocessing import normalize_window_zscore
+from ecg_classifier.data.rr_features import NUM_RR_FEATURES, compute_record_rr_features
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,7 @@ class SegmentationResult:
     labels: np.ndarray  # int64, shape (N,)
     r_peaks: np.ndarray  # int64, shape (N,)
     raw_symbols: np.ndarray  # str, shape (N,)
+    rr_features: np.ndarray  # float32, shape (N, 6)
     dropped_boundary_count: int
     padded_boundary_count: int
 
@@ -66,17 +68,31 @@ def segment_record_beats(
     post_samples: int = 166,
     boundary_mode: str = "drop",
     normalize: bool = True,
+    fs: int = 360,
 ) -> SegmentationResult:
-    """Extract all valid 4-class AAMI beat windows from a single 1D ECG recording."""
+    """Extract all valid 4-class AAMI beat windows and causal RR features from one recording."""
     window_len = pre_samples + post_samples
+
+    # Compute RR intervals across ALL beat annotations (including Q and boundary beats)
+    # so adjacent beat timing stays exact even when a neighboring beat is filtered out.
+    beat_indices: list[int] = []
+    beat_peaks: list[int] = []
+    for ann_idx, (sample_idx, sym) in enumerate(zip(annotation_samples, annotation_symbols)):
+        if map_symbol_to_aami(sym) is not None:
+            beat_indices.append(ann_idx)
+            beat_peaks.append(int(sample_idx))
+    all_beat_rr = compute_record_rr_features(np.asarray(beat_peaks, dtype=np.int64), fs=fs)
+    rr_by_ann_idx = {ann_idx: all_beat_rr[pos] for pos, ann_idx in enumerate(beat_indices)}
+
     segments_list: list[np.ndarray] = []
     labels_list: list[int] = []
     peaks_list: list[int] = []
     symbols_list: list[str] = []
+    rr_list: list[np.ndarray] = []
     dropped_count = 0
     padded_count = 0
 
-    for sample_idx, sym in zip(annotation_samples, annotation_symbols):
+    for ann_idx, (sample_idx, sym) in enumerate(zip(annotation_samples, annotation_symbols)):
         target = map_symbol_to_target(sym)
         if target is None:
             continue
@@ -101,23 +117,27 @@ def segment_record_beats(
         labels_list.append(target)
         peaks_list.append(int(sample_idx))
         symbols_list.append(sym)
+        rr_list.append(rr_by_ann_idx[ann_idx])
 
     if segments_list:
         segments = np.stack(segments_list, axis=0).astype(np.float32)
         labels = np.asarray(labels_list, dtype=np.int64)
         r_peaks = np.asarray(peaks_list, dtype=np.int64)
         raw_symbols = np.asarray(symbols_list, dtype="<U4")
+        rr_features = np.stack(rr_list, axis=0).astype(np.float32)
     else:
         segments = np.empty((0, window_len), dtype=np.float32)
         labels = np.empty((0,), dtype=np.int64)
         r_peaks = np.empty((0,), dtype=np.int64)
         raw_symbols = np.empty((0,), dtype="<U4")
+        rr_features = np.empty((0, NUM_RR_FEATURES), dtype=np.float32)
 
     return SegmentationResult(
         segments=segments,
         labels=labels,
         r_peaks=r_peaks,
         raw_symbols=raw_symbols,
+        rr_features=rr_features,
         dropped_boundary_count=dropped_count,
         padded_boundary_count=padded_count,
     )
