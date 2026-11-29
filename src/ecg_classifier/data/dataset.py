@@ -315,6 +315,12 @@ def prepare_datasets(
             }
         )
 
+    if failed_records:
+        raise RuntimeError(
+            f"Failed to download or load {len(set(failed_records))} required MIT-BIH record(s): "
+            f"{sorted(set(failed_records))}. Refusing to write incomplete cached datasets."
+        )
+
     partitions: dict[str, BeatPartition] = {}
     for name in ("train", "val", "test"):
         part = _concat_partitions(buckets[name], window_len=config.data.window_length)

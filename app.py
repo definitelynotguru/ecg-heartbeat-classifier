@@ -341,7 +341,17 @@ def load_assets() -> dict[str, Any]:
     cross_db = json.loads(cross_db_path.read_text(encoding="utf-8")) if cross_db_path.exists() else None
     test_part = load_partition(Path("data/processed/test.npz"))
     preds_npz = np.load("artifacts/metrics/test_predictions.npz", allow_pickle=False)
-    predictor = ECGPredictor.from_checkpoint("artifacts/checkpoints/best_cnn1d.pt", device="cpu")
+    mult_dict = (eval_report.get("val_threshold_tuning") or {}).get("class_multipliers")
+    class_multipliers = (
+        np.array([float(mult_dict[c]) for c in CLASS_NAMES], dtype=np.float32)
+        if mult_dict is not None
+        else None
+    )
+    predictor = ECGPredictor.from_checkpoint(
+        "artifacts/checkpoints/best_cnn1d.pt",
+        device="cpu",
+        class_multipliers=class_multipliers,
+    )
     return {
         "config": cfg,
         "audit": audit,
@@ -569,7 +579,7 @@ def main() -> None:
         comp_df = pd.DataFrame(
             [
                 {
-                    "Model": "ECGCNN1D (9,300 params)",
+                    "Model": f"ECGCNN1D ({report['trainable_parameters']:,} params)",
                     "Accuracy": round(cnn_o["accuracy"], 4),
                     "Macro F1": round(cnn_o["macro_f1"], 4),
                     "Balanced Acc": round(cnn_o["balanced_accuracy"], 4),
@@ -701,20 +711,30 @@ def main() -> None:
         st.markdown(
             """
             **Input contract:**
-            - Expects a **single pre-segmented heartbeat** of length **256 samples** at **360 Hz** (`90` samples pre-R, `166` samples post-R, MLII lead).
+            - Expects a **single pre-segmented heartbeat** of length **256 samples** at **360 Hz** (`90` samples pre-R, `166` samples post-R, MLII lead) plus **RR timing context** (`pre-RR`, `post-RR`, `local mean RR`, and `patient median RR`).
             - This tool does **not** run automatic R-peak detection on arbitrary raw multi-beat ECG recordings.
-            - Provide comma- or newline-separated numeric values (256 floats), upload a 1-column CSV/TXT file, or load a held-out sample beat below.
+            - Load a held-out beat below (which auto-fills its real patient RR timing) or edit the RR sliders to see how rhythm timing shifts the prediction.
             """
         )
 
         col_btn1, col_btn2, col_btn3, col_btn4 = st.columns(4)
-        sample_idx = None
         for col, cname in zip((col_btn1, col_btn2, col_btn3, col_btn4), CLASS_NAMES):
             if col.button(f"Load Held-Out {cname} Beat", use_container_width=True):
                 candidates = np.flatnonzero(test_part.y == CLASS_NAMES.index(cname))
                 if candidates.size > 0:
-                    st.session_state["demo_segment"] = test_part.X[int(candidates[0])].tolist()
-                    st.session_state["demo_note"] = f"Loaded held-out {cname} beat from Record {test_part.record_ids[int(candidates[0])]} (already bandpass-filtered and z-scored)."
+                    chosen = int(candidates[0])
+                    st.session_state["demo_segment"] = test_part.X[chosen].tolist()
+                    if test_part.rr_features is not None:
+                        rr = test_part.rr_features[chosen]
+                        st.session_state["demo_pre_rr"] = float(rr[0])
+                        st.session_state["demo_post_rr"] = float(rr[1])
+                        st.session_state["demo_local_rr"] = float(rr[2])
+                        med = float(rr[0] / max(rr[3], 1e-4))
+                        st.session_state["demo_med_rr"] = float(np.clip(med, 0.25, 2.5))
+                    st.session_state["demo_note"] = (
+                        f"Loaded held-out {cname} beat from Record {test_part.record_ids[chosen]} "
+                        "(bandpass-filtered, z-scored, with real patient RR timing)."
+                    )
                     st.session_state["demo_needs_norm"] = False
 
         uploaded = st.file_uploader("Or upload a 256-sample CSV/TXT beat file", type=["csv", "txt"])
@@ -722,12 +742,24 @@ def main() -> None:
             raw_text = uploaded.read().decode("utf-8")
             vals = [float(tok) for tok in raw_text.replace("\n", ",").split(",") if tok.strip()]
             st.session_state["demo_segment"] = vals
-            st.session_state["demo_note"] = f"Uploaded {len(vals)} samples from {uploaded.name}."
+            st.session_state["demo_note"] = f"Uploaded {len(vals)} samples from {uploaded.name}. Adjust RR timing below if known."
             st.session_state["demo_needs_norm"] = True
 
         apply_zscore = st.checkbox(
             "Apply per-window z-score normalization before inference",
             value=bool(st.session_state.get("demo_needs_norm", False)),
+        )
+
+        default_rr = test_part.rr_features[0] if test_part.rr_features is not None else np.array([0.8, 0.8, 0.8, 1.0, 1.0, 1.0], dtype=np.float32)
+        default_med = float(np.clip(default_rr[0] / max(float(default_rr[3]), 1e-4), 0.25, 2.5))
+        rr_c1, rr_c2, rr_c3, rr_c4 = st.columns(4)
+        pre_rr = rr_c1.number_input("Pre-RR (sec)", min_value=0.15, max_value=3.0, value=float(st.session_state.get("demo_pre_rr", float(default_rr[0]))), step=0.05)
+        post_rr = rr_c2.number_input("Post-RR (sec)", min_value=0.15, max_value=3.0, value=float(st.session_state.get("demo_post_rr", float(default_rr[1]))), step=0.05)
+        local_rr = rr_c3.number_input("Local Mean RR (sec)", min_value=0.15, max_value=3.0, value=float(st.session_state.get("demo_local_rr", float(default_rr[2]))), step=0.05)
+        med_rr = rr_c4.number_input("Patient Median RR (sec)", min_value=0.25, max_value=2.5, value=float(st.session_state.get("demo_med_rr", default_med)), step=0.05)
+        rr_vec = np.array(
+            [pre_rr, post_rr, local_rr, pre_rr / med_rr, post_rr / med_rr, local_rr / med_rr],
+            dtype=np.float32,
         )
 
         default_vals = st.session_state.get("demo_segment", test_part.X[0].tolist())
@@ -757,9 +789,9 @@ def main() -> None:
                 )
                 return
 
-            pred = predictor.predict_segment(parsed, apply_zscore=apply_zscore, apply_bandpass=False)
+            pred = predictor.predict_segment(parsed, rr_features=rr_vec, apply_zscore=apply_zscore, apply_bandpass=False)
             normed_for_cam = (parsed - parsed.mean()) / (parsed.std() + 1e-8) if apply_zscore else parsed
-            cam, _, _ = compute_gradcam_1d(predictor.model, normed_for_cam, target_class=pred.predicted_idx)
+            cam, _, _ = compute_gradcam_1d(predictor.model, normed_for_cam, target_class=pred.predicted_idx, rr_features=rr_vec)
 
             r1, r2, r3 = st.columns(3)
             r1.metric("Predicted Class", f"{pred.predicted_class}", CLASS_DESCRIPTIONS[pred.predicted_class])

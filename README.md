@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/python-3.11%2B-EAE6DF?style=flat-square&labelColor=141615" alt="Python 3.11+"/>
   <img src="https://img.shields.io/badge/pytorch-CPU--first-D49A4A?style=flat-square&labelColor=141615" alt="PyTorch CPU-first"/>
   <img src="https://img.shields.io/badge/params-9%2C336-9B85B0?style=flat-square&labelColor=141615" alt="9,336 parameters"/>
-  <img src="https://img.shields.io/badge/tests-20%20passed-5EA896?style=flat-square&labelColor=141615" alt="20 tests passed"/>
+  <img src="https://img.shields.io/badge/tests-26%20passed-5EA896?style=flat-square&labelColor=141615" alt="26 tests passed"/>
 </p>
 
 > **Research disclaimer:** This is a beat-level machine learning research project built on pre-annotated PhysioNet recordings. It is **not** a medical device and cannot diagnose patients or replace a cardiologist.

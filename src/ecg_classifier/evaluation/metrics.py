@@ -7,7 +7,6 @@ from typing import Any
 import numpy as np
 from sklearn.metrics import (
     accuracy_score,
-    balanced_accuracy_score,
     confusion_matrix,
     matthews_corrcoef,
     precision_recall_fscore_support,
@@ -58,7 +57,9 @@ def compute_classification_metrics(
     macro_precision = float(np.mean(precision))
     macro_recall = float(np.mean(recall))
     macro_f1 = float(np.mean(f1))
-    bal_acc = float(balanced_accuracy_score(yt, yp))
+    # Fixed-class balanced accuracy equals macro recall over all num_classes,
+    # keeping bootstrap resamples consistent even when a rare class has zero support.
+    bal_acc = macro_recall
     mcc = float(matthews_corrcoef(yt, yp))
 
     return {

@@ -19,7 +19,9 @@ from ecg_classifier.evaluation.baselines import (
 )
 from ecg_classifier.evaluation.bootstrap import patient_bootstrap_ci
 from ecg_classifier.evaluation.metrics import compute_classification_metrics
-from ecg_classifier.evaluation.thresholds import tune_class_multipliers
+from ecg_classifier.evaluation.thresholds import (
+    tune_class_multipliers_patient_cv,
+)
 from ecg_classifier.evaluation.visualizations import (
     plot_class_distribution,
     plot_confusion_matrix,
@@ -128,14 +130,22 @@ def evaluate_held_out_test(
         _, val_probs = predictor.predict_batch(val_part.X, rr_features=val_part.rr_features)
         raw_val_preds = np.argmax(val_probs, axis=1)
         raw_val_f1 = float(compute_classification_metrics(val_part.y, raw_val_preds)["overall"]["macro_f1"])
-        class_multipliers, tuned_val_f1 = tune_class_multipliers(val_part.y, val_probs)
+        class_multipliers, tuned_val_f1, cv_folds = tune_class_multipliers_patient_cv(
+            val_part.y,
+            val_probs,
+            val_part.subject_ids,
+            n_splits=5,
+        )
         val_threshold_info = {
+            "method": "patient_grouped_cv_median",
+            "n_val_subjects": int(np.unique(val_part.subject_ids).shape[0]),
             "raw_val_macro_f1": round(raw_val_f1, 6),
-            "tuned_val_macro_f1": round(tuned_val_f1, 6),
+            "tuned_val_oof_macro_f1": round(tuned_val_f1, 6),
             "class_multipliers": {CLASS_NAMES[i]: round(float(class_multipliers[i]), 4) for i in range(len(CLASS_NAMES))},
+            "cv_folds": cv_folds,
         }
         logger.info(
-            "Validation threshold tuning: val Macro F1 %.4f -> %.4f (multipliers=%s)",
+            "Validation patient-grouped CV threshold tuning: raw=%.4f -> oof=%.4f (multipliers=%s)",
             raw_val_f1,
             tuned_val_f1,
             val_threshold_info["class_multipliers"],

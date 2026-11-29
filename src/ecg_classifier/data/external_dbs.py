@@ -56,12 +56,17 @@ def resample_signal_and_peaks(
 
 
 def _extract_patient_id(db_name: str, rec_id: str, comments: Sequence[str] | None) -> str:
-    """Parse patient ID from WFDB header comments (e.g., INCART 'patient 12'), else use record ID."""
+    """Parse patient ID from WFDB header comments (strictly required for INCART)."""
     if comments:
         joined = " ".join(str(c) for c in comments)
         match = re.search(r"patient\s*#?\s*(\d+)", joined, flags=re.IGNORECASE)
         if match:
             return f"{db_name}_p{int(match.group(1)):02d}"
+    if db_name.lower() == "incartdb":
+        raise ValueError(
+            f"INCART record '{rec_id}' is missing a parseable 'patient <id>' header comment "
+            f"(comments={comments!r}); refusing silent record-ID fallback."
+        )
     return f"{db_name}_{rec_id}"
 
 
@@ -163,6 +168,12 @@ def prepare_external_database(
                 "extracted_beats": n_beats,
                 "class_counts": ann_audit["target_counts"],
             }
+        )
+
+    if failed_records:
+        raise RuntimeError(
+            f"Failed to load {len(failed_records)} required {db_name} record(s): {sorted(failed_records)}. "
+            "Refusing to write incomplete cached dataset."
         )
 
     merged = _concat_partitions(parts, window_len=pre_samples + post_samples)
