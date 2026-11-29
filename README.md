@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/figures/hero_banner.png" alt="ECG Heartbeat Classifier Bayer-dithered banner" width="100%"/>
+  <img src="docs/figures/hero_specimen.png" alt="ECG Heartbeat Classifier Bayer 8x8 editorial specimen banner" width="100%"/>
 </p>
 
 <p align="center">

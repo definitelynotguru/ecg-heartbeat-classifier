@@ -395,7 +395,7 @@ def build_html(payload: dict[str, object]) -> str:
 def main() -> None:
     payload = extract_real_beat_payload()
     html = build_html(payload)
-    out_path = Path("docs/figures/hero_banner.png").resolve()
+    out_path = Path("docs/figures/hero_specimen.png").resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as td:

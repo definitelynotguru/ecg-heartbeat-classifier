@@ -353,7 +353,6 @@ def make_dither_results_chart(eval_path: Path, out_path: Path) -> None:
 def main() -> None:
     out_dir = Path("docs/figures")
     out_dir.mkdir(parents=True, exist_ok=True)
-    make_dither_hero(out_dir / "hero_banner.png")
     make_dither_architecture(out_dir / "pipeline_architecture.png")
     make_dither_results_chart(Path("artifacts/metrics/test_evaluation.json"), out_dir / "split_and_results_dither.png")
     print("Generated dithered README visuals in docs/figures/")
