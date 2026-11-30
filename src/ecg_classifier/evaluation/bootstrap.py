@@ -102,3 +102,73 @@ def patient_bootstrap_ci(
         "overall": {k: summarize(agg_samples[k]) for k in agg_keys},
         "per_class_f1": {c: summarize(class_f1_samples[c]) for c in CLASS_NAMES},
     }
+
+
+def paired_patient_bootstrap_diff_ci(
+    y_true: np.ndarray,
+    y_pred_a: np.ndarray,
+    y_pred_b: np.ndarray,
+    subject_ids: np.ndarray,
+    n_bootstrap: int = 1000,
+    seed: int = 42,
+    alpha: float = 0.05,
+) -> dict[str, Any]:
+    """Paired patient-level bootstrap CI for (Model B - Model A) using identical subject resamples.
+
+    Resamples the same subjects with replacement for both models on every replicate so paired
+    subject variance cancels out (far tighter and statistically valid vs comparing overlapping
+    marginal CIs). Positive delta means Model B > Model A.
+    """
+    rng = np.random.default_rng(seed)
+    n_classes = len(CLASS_NAMES)
+    unique_subjects = np.unique(subject_ids)
+    n_subjects = int(unique_subjects.shape[0])
+
+    yt = np.asarray(y_true, dtype=np.int64)
+    ya = np.asarray(y_pred_a, dtype=np.int64)
+    yb = np.asarray(y_pred_b, dtype=np.int64)
+
+    cms_a = np.zeros((n_subjects, n_classes, n_classes), dtype=np.int64)
+    cms_b = np.zeros((n_subjects, n_classes, n_classes), dtype=np.int64)
+    for idx_s, sub in enumerate(unique_subjects):
+        mask = subject_ids == sub
+        yt_s = yt[mask]
+        cms_a[idx_s] = np.bincount(yt_s * n_classes + ya[mask], minlength=n_classes * n_classes).reshape(n_classes, n_classes)
+        cms_b[idx_s] = np.bincount(yt_s * n_classes + yb[mask], minlength=n_classes * n_classes).reshape(n_classes, n_classes)
+
+    pt_a = _metrics_from_cm(cms_a.sum(axis=0))
+    pt_b = _metrics_from_cm(cms_b.sum(axis=0))
+    agg_keys = ("accuracy", "macro_f1", "balanced_accuracy", "mcc")
+    point_diffs = {k: float(pt_b[i] - pt_a[i]) for i, k in enumerate(agg_keys)}
+
+    diffs: dict[str, list[float]] = {k: [] for k in agg_keys}
+    for _ in range(n_bootstrap):
+        sampled_idx = rng.integers(0, n_subjects, size=n_subjects)
+        ma = _metrics_from_cm(cms_a[sampled_idx].sum(axis=0))
+        mb = _metrics_from_cm(cms_b[sampled_idx].sum(axis=0))
+        for i, k in enumerate(agg_keys):
+            diffs[k].append(float(mb[i] - ma[i]))
+
+    lo_q = 100.0 * (alpha / 2.0)
+    hi_q = 100.0 * (1.0 - alpha / 2.0)
+
+    overall_out: dict[str, dict[str, Any]] = {}
+    for k in agg_keys:
+        arr = np.asarray(diffs[k], dtype=np.float64)
+        lo = float(np.percentile(arr, lo_q))
+        hi = float(np.percentile(arr, hi_q))
+        overall_out[k] = {
+            "point_diff": round(point_diffs[k], 4),
+            "median_diff": round(float(np.median(arr)), 4),
+            "ci_low": round(lo, 4),
+            "ci_high": round(hi, 4),
+            "prob_b_better": round(float(np.mean(arr > 0.0)), 4),
+            "excludes_zero": bool(lo > 0.0 or hi < 0.0),
+        }
+
+    return {
+        "n_bootstrap": n_bootstrap,
+        "n_subjects": n_subjects,
+        "confidence_level": round(1.0 - alpha, 2),
+        "overall": overall_out,
+    }

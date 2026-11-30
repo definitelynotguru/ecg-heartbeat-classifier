@@ -6,7 +6,7 @@ import numpy as np
 
 from ecg_classifier.data.dataset import BeatPartition
 from ecg_classifier.data.fusion_synthesis import synthesize_same_record_fusion
-from ecg_classifier.evaluation.bootstrap import _metrics_from_cm, patient_bootstrap_ci
+from ecg_classifier.evaluation.bootstrap import _metrics_from_cm, paired_patient_bootstrap_diff_ci, patient_bootstrap_ci
 from ecg_classifier.evaluation.metrics import compute_classification_metrics
 
 
@@ -65,3 +65,22 @@ def test_fast_cm_metrics_match_sklearn_exactly() -> None:
     boot = patient_bootstrap_ci(y_true, y_pred, subject_ids=np.repeat(["p1", "p2", "p3", "p4", "p5"], 100), n_bootstrap=200, seed=42)
     assert boot["n_subjects"] == 5
     assert 0.0 <= boot["overall"]["macro_f1"]["ci_low"] <= boot["overall"]["macro_f1"]["ci_high"] <= 1.0
+
+
+def test_paired_patient_bootstrap_detects_clear_improvement_and_zero_self_diff() -> None:
+    rng = np.random.default_rng(17)
+    y_true = rng.integers(0, 4, size=600)
+    sids = np.repeat([f"p{i}" for i in range(12)], 50)
+    # Model A is noisy; Model B is exact on 85% of beats
+    y_a = np.where(rng.random(600) < 0.5, y_true, (y_true + 1) % 4)
+    y_b = np.where(rng.random(600) < 0.85, y_true, (y_true + 1) % 4)
+
+    self_diff = paired_patient_bootstrap_diff_ci(y_true, y_a, y_a, sids, n_bootstrap=200, seed=42)
+    assert self_diff["overall"]["mcc"]["point_diff"] == 0.0
+    assert self_diff["overall"]["mcc"]["ci_low"] == 0.0
+    assert self_diff["overall"]["mcc"]["ci_high"] == 0.0
+
+    imp = paired_patient_bootstrap_diff_ci(y_true, y_a, y_b, sids, n_bootstrap=300, seed=42)
+    assert imp["overall"]["mcc"]["ci_low"] > 0.0
+    assert imp["overall"]["mcc"]["excludes_zero"] is True
+    assert imp["overall"]["macro_f1"]["ci_low"] > 0.0
