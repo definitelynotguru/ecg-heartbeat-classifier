@@ -38,6 +38,9 @@ class ECGPredictor:
         class_multipliers: np.ndarray | None = None,
     ) -> None:
         self.device = torch.device(device)
+        if self.device.type == "cpu":
+            # Empirically measured: 1 thread avoids OpenMP barrier thrashing on 9.5k-param 1D CNN (12.2x faster bs=1)
+            torch.set_num_threads(1)
         self.model = model.to(self.device)
         self.model.eval()
         self.checkpoint_info = checkpoint_info
