@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/python-3.11%2B-EAE6DF?style=flat-square&labelColor=141615" alt="Python 3.11+"/>
   <img src="https://img.shields.io/badge/pytorch-CPU--first-D49A4A?style=flat-square&labelColor=141615" alt="PyTorch CPU-first"/>
   <img src="https://img.shields.io/badge/params-9%2C466%20%2B%207%2C684-9B85B0?style=flat-square&labelColor=141615" alt="9,466 + 7,684 parameters"/>
-  <img src="https://img.shields.io/badge/tests-40%20passed-5EA896?style=flat-square&labelColor=141615" alt="40 tests passed"/>
+  <img src="https://img.shields.io/badge/tests-45%20passed-5EA896?style=flat-square&labelColor=141615" alt="45 tests passed"/>
 </p>
 
 > **Research disclaimer:** This is a beat-level machine learning research project built on pre-annotated PhysioNet recordings. It is **not** a medical device and cannot diagnose patients or replace a cardiologist.
@@ -123,7 +123,23 @@ Classic splits accidentally put record `201` in train and record `202` in test e
 ### Empirical findings from Wave 4 & methodological validation
 - **Mean Ensemble (4.1) has statistically verified paired gains on external hospitals (+0 params):** On `INCART`, `Ensemble - CNN 3.1` achieves `ΔMCC = +0.044 [+0.001, +0.082]`, and on `EDB`, `Ensemble - TCN 3.2` achieves `ΔMCC = +0.134 [+0.078, +0.189]` (rescuing `TCN 3.2`'s statistically significant EDB regression of `-0.102 [-0.183, -0.020]`). On 21-subject `DS2_strict`, the `+0.008` MCC edge lies within patient sampling variation.
 - **Same-record `N`/`V` Fusion synthesis (4.2) validated against real `F` morphology & oversampling control:** Across 3 seeds (`42/43/44`), same-record `N`/`V` blending yields `DS2_strict` Macro F1 `0.591 ± 0.024` and `F` Se `31.2% ± 2.7%`, whereas a matched `+2,000` **simple `F` oversampling + Gaussian/shift jitter control** overfit validation (`val_f1 0.681`) and collapsed to **`0.0%` `F` Se** (`0.556` Macro F1) on unseen `DS2_strict` patients (`Syn - Ctrl ΔMF1 = +0.057 [-0.001, +0.102]`). Morphology audit (`scripts/validate_fusion_morphology.py`) confirms synthetic `F` sits squarely between `N` and `V` (`template_corr` mean `0.713` vs real `F` `0.720`, real `N` `0.923`, real `V` `0.358`; median real-`F` to nearest-synthetic-`F` cosine `0.937`).
-- **End-to-end strictly causal Streaming (4.3, `sosfilt` on raw WFDB, 50 ms post-R, zero `post_rr`):** Replacing zero-phase `sosfiltfilt` with strictly one-pass causal `sosfilt` directly on raw WFDB recordings (verified bitwise causal by unit test; using WFDB R-peak timestamps `t_R` as the trigger so live delay equals `QRS_detector_delay + 50 ms + 1.0 ms` CPU) hits `96.4%` acc / `0.849` MCC on `INCART` and `0.583` Macro F1 / `0.678` MCC on `DS2_strict`, while dropping to `0.400` MCC (`S +P 6.1%`) on ischemic `EDB`.
+- **End-to-end strictly causal Streaming (4.3, `sosfilt` on raw WFDB, 50 ms post-R, zero `post_rr`):** Replacing zero-phase `sosfiltfilt` with strictly one-pass causal `sosfilt` directly on raw WFDB recordings (verified bitwise causal by unit test; using WFDB R-peak timestamps `t_R` as the trigger so live delay equals `QRS_detector_delay + 50 ms + 0.075 ms` single-thread CPU) hits `96.4%` acc / `0.849` MCC on `INCART` and `0.583` Macro F1 / `0.678` MCC on `DS2_strict`, while dropping to `0.400` MCC (`S +P 6.1%`) on ischemic `EDB`.
+
+### Wave 5: Alarm Rates, 5% Review Budget, 5-Min Enrollment, HGB Baseline & Causal QRS
+
+All three operating regimes are reported separately so reference-peak cold-start, labeled patient enrollment, and fully detected-QRS streaming are never conflated:
+
+| Operating Mode / Model | Cohort | Macro F1 | MCC | `S` Se / +P | `S FP/h` | Key Detail / Paired 95% CI |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| **Handcrafted HGB Baseline** (27 features, cold-start) | `DS2_strict` (21 pts) | 0.546 | 0.717 | 17.0% / 38.8% | 45.3 | `ΔMCC vs CNN 3.1 = +0.009 [-0.052, +0.098]` |
+| **Handcrafted HGB Baseline** (27 features, cold-start) | `INCART` (32 pts) | **0.659** | **0.889** | 80.0% / 42.0% | 57.8 | **`ΔMCC vs CNN 3.1 = +0.110 [+0.031, +0.178]`** |
+| **5% Review-Budget Abstention** (`Fusion 4.2` exact @ 5%) | `DS2` / `INCART` / `EDB` | — | **0.770 / 0.891 / 0.804** | `S +P`: **56.3% / 61.5% / 64.7%** | **44.0 / 37.8 / 6.0** | Frozen val-5% thr routes 7.7% / 8.0% / 4.4% |
+| **Enrolled Mode (5-min labeled -> `>5 min` eval)** | `DS2_strict` (21 pts) | **0.839** *(cold 0.558)* | **0.909** *(cold 0.698)* | **85.2% / 90.5%** | **15.7** *(cold 57.7)* | **`ΔMCC = +0.211 [+0.056, +0.408]`** (`P=1.00`) |
+| **Enrolled Mode (5-min labeled -> `>5 min` eval)** | `INCART` (32 pts) | **0.720** *(cold 0.625)* | **0.924** *(cold 0.778)* | **92.8% / 80.4%** | **12.0** *(cold 58.6)* | **`ΔMCC = +0.146 [+0.084, +0.198]`** (`P=1.00`) |
+| **End-to-End Causal QRS + Streaming CNN** (zero ref peaks) | `DS2_strict` (21 pts) | 0.567 | 0.617 | 12.7% / 25.4% | 62.6 *(incl. spurious)* | QRS R/P `96.2%/99.7%`, p95 delay `72.3 ms` |
+| **End-to-End Causal QRS + Streaming CNN** (zero ref peaks) | `INCART` (32 pts) | 0.528 | 0.677 | 73.7% / 23.8% | 207.9 *(incl. spurious)* | QRS R/P `84.1%/95.5%`, p95 delay `75.1 ms` |
+
+- **CPU runtime speedup (measured):** Setting `torch.set_num_threads(1)` on CPU eliminates OpenMP barrier thrashing on the 9.5k-param 1D CNN, cutting single-beat inference latency **12.2×** (`0.916 ms -> 0.075 ms/beat`) and speeding up `bs=512` training **1.85×** (`367.9 ms -> 198.5 ms/step`).
 
 ### Empirical findings from Wave 3.1 and Wave 3.2
 
@@ -193,14 +209,19 @@ python scripts/train_wave4_streaming.py
 python scripts/evaluate_edb.py
 python scripts/evaluate_paired_cis.py
 
-# 5. Launch the mobile-ready interactive dashboard
+# 5. Wave 5: Alarm rates + 5% review budget, 5-min enrolled mode + HGB baseline, end-to-end causal QRS
+python scripts/evaluate_wave5_alarms.py
+python scripts/evaluate_wave5_enrolled_and_hgb.py
+python scripts/evaluate_wave5_causal_qrs.py
+
+# 6. Launch the mobile-ready interactive dashboard
 streamlit run app.py
 ```
 
 Run tests and smoke check:
 
 ```bash
-pytest -v                       # 40 unit tests (splits, AAMI, causal sosfilt/RR/template/TCN, fusion, paired bootstrap)
+pytest -v                       # 45 unit tests (splits, AAMI, causal sosfilt/QRS/RR/template/TCN, fusion, paired bootstrap, alarms, enrollment)
 python scripts/smoke_test.py    # End-to-end load -> train -> checkpoint -> predict check
 ```
 
@@ -220,7 +241,7 @@ ecg-heartbeat-classifier/
 │   ├── evaluation/            # EC57 gross/record-avg Se/+P, leave-out-232/213, patient & paired bootstrap CIs
 │   └── inference/             # Single-beat CPU predictor + 1D Grad-CAM attribution
 ├── scripts/                   # prepare_data, train, evaluate, train_cross_db, train_wave3_sequence, evaluate_ensemble, train_wave4_fusion, validate_fusion_morphology, train_wave4_streaming, evaluate_edb, evaluate_paired_cis, smoke_test
-├── tests/                     # 40 automated pytest checks
+├── tests/                     # 45 automated pytest checks
 ├── RESEARCH.md                # Full biomedical & ML literature review
 └── IMPLEMENTATION_PLAN.md     # Engineering spec and data contracts
 ```

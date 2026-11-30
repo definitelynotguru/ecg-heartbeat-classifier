@@ -734,6 +734,54 @@ def main() -> None:
                 )
             st.dataframe(pd.DataFrame(edb_rows), use_container_width=True, hide_index=True)
 
+        w5_enr_path = Path("artifacts/metrics/wave5_enrolled_and_hgb.json")
+        w5_qrs_path = Path("artifacts/metrics/wave5_causal_qrs_end_to_end.json")
+        if w5_enr_path.exists() or w5_qrs_path.exists():
+            st.subheader("Wave 5 Operating Modes (HGB Baseline, 5-Min Enrolled Mode, End-to-End Causal QRS)")
+            w5_rows = []
+            if w5_enr_path.exists():
+                w5_enr = json.loads(w5_enr_path.read_text(encoding="utf-8"))
+                for split_label, split_key in (("DS2_strict", "ds2_strict"), ("INCART", "incart")):
+                    hm = w5_enr["hgb_baseline"][split_key]["metrics"]
+                    w5_rows.append(
+                        {
+                            "Mode / Model": "Handcrafted HGB (cold-start)",
+                            "Cohort": split_label,
+                            "Macro F1": f"{hm['overall']['macro_f1']:.4f}",
+                            "MCC": f"{hm['overall']['mcc']:.4f}",
+                            "S Se / +P": f"{hm['per_class']['S']['recall']*100:.1f}% / {hm['per_class']['S']['precision']*100:.1f}%",
+                            "S FP/h": f"{hm['s_fp_per_hour']:.1f}",
+                        }
+                    )
+                    em = w5_enr["enrolled_5min_mode"][split_key]["enrolled_5min"]
+                    w5_rows.append(
+                        {
+                            "Mode / Model": "Enrolled Mode (5-min labeled -> >5 min)",
+                            "Cohort": split_label,
+                            "Macro F1": f"{em['overall']['macro_f1']:.4f}",
+                            "MCC": f"{em['overall']['mcc']:.4f}",
+                            "S Se / +P": f"{em['per_class']['S']['recall']*100:.1f}% / {em['per_class']['S']['precision']*100:.1f}%",
+                            "S FP/h": f"{em['s_fp_per_hour']:.1f}",
+                        }
+                    )
+            if w5_qrs_path.exists():
+                w5_qrs = json.loads(w5_qrs_path.read_text(encoding="utf-8"))
+                for split_label, split_key in (("DS2_strict", "ds2_strict"), ("INCART", "incart")):
+                    qm = w5_qrs[split_key]["matched_classification"]
+                    qd = w5_qrs[split_key]["detector"]
+                    w5_rows.append(
+                        {
+                            "Mode / Model": f"Causal QRS + Stream CNN (p95 {qd['total_p95_sample_to_decision_ms']:.1f}ms)",
+                            "Cohort": split_label,
+                            "Macro F1": f"{qm['overall']['macro_f1']:.4f}",
+                            "MCC": f"{qm['overall']['mcc']:.4f}",
+                            "S Se / +P": f"{qm['per_class']['S']['recall']*100:.1f}% / {qm['per_class']['S']['precision']*100:.1f}%",
+                            "S FP/h": f"{qm['total_s_fp_per_hour_incl_spurious']:.1f}",
+                        }
+                    )
+            if w5_rows:
+                st.dataframe(pd.DataFrame(w5_rows), use_container_width=True, hide_index=True)
+
         if ablations:
             st.subheader("Validation-Only Ablation Study (Used for Model Selection)")
             ab_df = pd.DataFrame(
