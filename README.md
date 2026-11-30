@@ -31,7 +31,7 @@ This project builds a **small, honest, CPU-first 1D CNN** that classifies single
 ## How it works (30-second overview)
 
 <p align="center">
-  <img src="docs/figures/pipeline_architecture.png" alt="Signal preprocessing and 1D CNN architecture diagram" width="100%"/>
+  <img src="docs/figures/wave3_architecture_dither.png" alt="Wave 3.1 patient-template residual and Wave 3.2 causal 31-beat TCN architecture in Bayer 8x8 dither" width="100%"/>
 </p>
 
 ### 1. Clean the signal and extract timing (no leakage)
@@ -64,7 +64,7 @@ Classic splits accidentally put record `201` in train and record `202` in test e
 ## Honest results: v1 -> Wave 1 -> Wave 2 -> Wave 3.1 -> Wave 3.2
 
 <p align="center">
-  <img src="docs/figures/split_and_results_dither.png" alt="Held-out model comparison and per-class results in Bayer dither" width="100%"/>
+  <img src="docs/figures/wave3_progression_dither.png" alt="Empirical progression from v1 baseline to Wave 3.2 on MIT-BIH DS2_strict and external INCART in Bayer 8x8 dither" width="100%"/>
 </p>
 
 ### Progression across unseen patients
@@ -85,6 +85,10 @@ Classic splits accidentally put record `201` in train and record `202` in test e
 | **Wave 3.2 Cross-DB TCN** (raw argmax, 17,150 total params) | **External INCART (32 unseen pts)** | **94.1%** | 0.565 | 0.708 | **0.785** | 85.9% / 22.0% | **92.0%** / 87.8% |
 
 ### Empirical findings from Wave 3.1 and Wave 3.2
+
+<p align="center">
+  <img src="docs/figures/wave3_sfp_audit_dither.png" alt="Causal S false-positive audit comparing Wave 1, Wave 3.1, and Wave 3.2 in Bayer 8x8 dither" width="100%"/>
+</p>
 - **Patient-template subtraction solved the measured morphology bottleneck (Wave 3.1):** Auditing Wave 1 `S` false positives (`1,494` total) showed `48.6%` came from patient-specific bundle-branch `N` beats (Records 111 `LBBB`, 212 `RBBB`, 231) and `24.0%` from `V` misrouted to `S`. Adding the strictly causal 32-beat median template residual channel (`+130` params) wiped Records 111 and 212 off the top-8 FP list, cut `V -> S` FPs by `72%` (`358 -> 100`), and jumped INCART `V` +P from `63.6% -> 90.0%` and `S` +P from `16.0% -> 24.6%`.
 - **Causal 31-beat TCN cut rhythm-context false positives (Wave 3.2):** After Wave 3.1, `78.7%` of remaining `S` FPs (`1,059/1,345`) were AF/flutter/sinus-arrhythmia rhythm context. Adding `CausalBeatTCN` (`7,684` params) cut sinus-arrhythmia FPs on Record 113 by `93.6%` (`249 -> 16`), lifted MIT-BIH `S` +P to `36.4%` (`41.0%` raw Cross-DB), and pushed Cross-DB INCART accuracy to `94.1%` and MCC to `0.785` (raw argmax).
 - **Calibration lesson (raw vs 5-patient threshold tuning):** On Wave 3.2 Cross-DB, applying `S/V` multipliers tuned on 5 MIT-BIH validation patients hurt both `DS2_strict` (`S +P: 41.0% -> 34.1%`) and external `INCART` (`S +P: 22.0% -> 13.9%`, `MCC: 0.785 -> 0.717`) compared to raw argmax. Both raw and tuned numbers are saved in `artifacts/metrics/wave3_sequence_evaluation.json`.
