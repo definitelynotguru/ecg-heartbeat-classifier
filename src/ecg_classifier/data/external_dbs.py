@@ -17,10 +17,26 @@ from ecg_classifier.data.annotations import CLASS_NAMES, audit_annotation_symbol
 from ecg_classifier.data.dataset import BeatPartition, _concat_partitions, _partition_summary, load_partition, save_partition
 from ecg_classifier.data.preprocessing import bandpass_filter
 from ecg_classifier.data.segmentation import segment_record_beats
+from ecg_classifier.data.template_features import compute_record_template_features
 
 logger = logging.getLogger(__name__)
 
-EXTERNAL_CHANNEL_PRIORITY: tuple[str, ...] = ("MLII", "II", "ECG1", "V5", "V2", "V1", "V4")
+EXTERNAL_CHANNEL_PRIORITY: tuple[str, ...] = ("MLII", "II", "ECG1", "MLIII", "V5", "V4", "V3", "V2", "V1")
+
+# Official PhysioNet European ST-T Database (EDB) multi-recording subject groups (90 records -> 79 subjects).
+EDB_SUBJECT_ALIASES: dict[str, str] = {
+    "e0119": "e0118",
+    "e0121": "e0118",
+    "e0122": "e0118",
+    "e0124": "e0123",
+    "e0125": "e0123",
+    "e0126": "e0123",
+    "e0133": "e0129",
+    "e0139": "e0136",
+    "e0148": "e0147",
+    "e0155": "e0154",
+    "e0163": "e0162",
+}
 
 
 def _select_external_channel(sig_names: Sequence[str], priority: Sequence[str] = EXTERNAL_CHANNEL_PRIORITY) -> tuple[int, str]:
@@ -67,6 +83,9 @@ def _extract_patient_id(db_name: str, rec_id: str, comments: Sequence[str] | Non
             f"INCART record '{rec_id}' is missing a parseable 'patient <id>' header comment "
             f"(comments={comments!r}); refusing silent record-ID fallback."
         )
+    if db_name.lower() == "edb":
+        canonical = EDB_SUBJECT_ALIASES.get(rec_id, rec_id)
+        return f"edb_{canonical}"
     return f"{db_name}_{rec_id}"
 
 
@@ -146,6 +165,7 @@ def prepare_external_database(
         rec_tag = f"{db_name}_{rec_id}"
 
         if n_beats > 0:
+            tmpl_resid, tmpl_scalars = compute_record_template_features(seg_res.segments)
             parts.append(
                 BeatPartition(
                     X=seg_res.segments,
@@ -155,6 +175,8 @@ def prepare_external_database(
                     r_peaks=seg_res.r_peaks,
                     raw_symbols=seg_res.raw_symbols,
                     rr_features=seg_res.rr_features,
+                    template_residuals=tmpl_resid,
+                    template_scalars=tmpl_scalars,
                 )
             )
 

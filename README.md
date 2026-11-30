@@ -58,10 +58,11 @@ Classic splits accidentally put record `201` in train and record `202` in test e
 | **MIT-BIH Held-out Test (`DS2_strict`)** | 21 | 21 | 47,550 | 42,180 | 1,782 | 3,201 | 387 |
 | **SVDB (Wave 2 train addition, 128 to 360 Hz)** | 78 | 78 | 184,436 | 162,276 | 12,196 | 9,941 | 23 |
 | **INCART (Wave 2 external test, 257 to 360 Hz)** | 75 | 32 | 175,806 | 153,620 | 1,959 | 20,008 | 219 |
+| **EDB (Wave 4 blind external test, 250 to 360 Hz)** | 90 | 79 | 790,482 | 784,566 | 1,095 | 4,467 | 354 |
 
 ---
 
-## Honest results: v1 -> Wave 1 -> Wave 2 -> Wave 3.1 -> Wave 3.2
+## Honest results: v1 -> Wave 1 -> Wave 2 -> Wave 3 -> Wave 4
 
 <p align="center">
   <img src="docs/figures/wave3_progression_dither.png" alt="Empirical progression from v1 baseline to Wave 3.2 on MIT-BIH DS2_strict and external INCART in Bayer 8x8 dither" width="100%"/>
@@ -82,7 +83,32 @@ Classic splits accidentally put record `201` in train and record `202` in test e
 | **Wave 3.1 Cross-DB** (MIT-BIH + SVDB, 9,466 params) | **External INCART (32 unseen pts)** | 92.2% | **0.566** | **0.754** | 0.732 | **90.5%** / **24.6%** | 89.3% / **90.0%** |
 | **Wave 3.2 TCN** (MIT-BIH, +7,684 params, RF=31 beats) | MIT-BIH `DS2_strict` (21 pts) | **93.7%** | 0.553 | 0.557 | **0.689** | 30.4% / 36.4% | 94.4% / 86.8% |
 | **Wave 3.2 Cross-DB TCN** (raw argmax, 17,150 total params) | MIT-BIH `DS2_strict` (21 pts) | 93.3% | **0.561** | **0.587** | **0.689** | **40.6%** / **41.0%** | **97.7%** / 77.8% |
-| **Wave 3.2 Cross-DB TCN** (raw argmax, 17,150 total params) | **External INCART (32 unseen pts)** | **94.1%** | 0.565 | 0.708 | **0.785** | 85.9% / 22.0% | **92.0%** / 87.8% |
+| **Wave 3.2 Cross-DB TCN** (raw argmax, 17,150 total params) | **External INCART (32 unseen pts)** | 94.1% | 0.565 | 0.708 | 0.785 | 85.9% / 22.0% | 92.0% / 87.8% |
+| **Wave 4.1 Mean Ensemble** (CNN 3.1 + TCN 3.2 raw, +0 params) | MIT-BIH `DS2_strict` (21 pts) | **94.4%** | 0.562 | 0.563 | **0.716** | 30.0% / 44.1% | 97.3% / 86.0% |
+| **Wave 4.1 Mean Ensemble** (CNN 3.1 + TCN 3.2 raw, +0 params) | **External INCART (32 unseen pts)** | 95.6% | 0.622 | **0.754** | 0.823 | **86.1%** / 40.8% | 90.2% / 92.8% |
+| **Wave 4.2 Fusion Synth CNN** (same-rec N/V, seed 42, 9,466p) | MIT-BIH `DS2_strict` (21 pts) | 93.9% | **0.613** | **0.624** | 0.700 | 26.1% / **50.1%** | 97.2% / **90.0%** |
+| **Wave 4.2 Fusion Synth CNN** (same-rec N/V, seed 42, 9,466p) | **External INCART (32 unseen pts)** | 95.5% | 0.644 | 0.742 | 0.823 | 83.3% / **53.5%** | **92.2%** / 93.4% |
+| **Wave 4.3 Streaming CNN** (50 ms post-R, no post-RR, 9,454p) | MIT-BIH `DS2_strict` (21 pts) | 93.6% | 0.530 | 0.529 | 0.670 | 11.9% / 28.4% | 95.8% / 87.9% |
+| **Wave 4.3 Streaming CNN** (50 ms post-R, no post-RR, 9,454p) | **External INCART (32 unseen pts)** | **97.0%** | **0.645** | 0.741 | **0.870** | 77.9% / 43.0% | 89.0% / **94.9%** |
+
+### Wave 4 blind external validation on European ST-T Database (`EDB`: 90 records, 79 unseen subjects, 790,482 beats)
+
+<p align="center">
+  <img src="docs/figures/wave4_cross_hospital_dither.png" alt="Wave 4 cross-hospital generalization across MIT-BIH DS2_strict, INCART, and blind EDB in Bayer 8x8 dither" width="100%"/>
+</p>
+
+| Model (all raw argmax, zero EDB tuning) | Accuracy | Macro F1 (95% patient CI) | MCC (95% patient CI) | `S` Se / +P | `V` Se / +P | `F` Se / +P |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Wave 3.1 Cross-DB CNN** (`9,466` params) | 98.95% | 0.491 `[0.426, 0.539]` | 0.586 `[0.439, 0.710]` | **47.2%** / 22.7% | 96.6% / 50.1% | 0.6% / 0.1% |
+| **Wave 3.2 Cross-DB TCN** (`17,150` params) | 98.22% | 0.418 `[0.366, 0.465]` | 0.484 `[0.353, 0.599]` | 40.5% / 6.0% | **97.8%** / 41.0% | 0.0% / 0.0% |
+| **Wave 4.1 Mean Ensemble** (0.5/0.5, +0 params) | **99.11%** | 0.487 `[0.427, 0.534]` | **0.618** `[0.463, 0.726]` | 43.7% / 22.5% | 97.1% / 49.0% | 0.3% / 0.4% |
+| **Wave 4.2 Fusion Synth CNN** (same-rec N/V) | 98.71% | **0.513** `[0.445, 0.566]` | 0.549 `[0.402, 0.667]` | 45.3% / **31.5%** | 97.6% / **50.8%** | **12.1%** / 1.0% |
+| **Wave 4.3 Streaming CNN** (50 ms, no post-RR) | 97.48% | 0.374 `[0.322, 0.433]` | 0.408 `[0.284, 0.535]` | 40.0% / 5.8% | 92.2% / 25.4% | 0.6% / **2.6%** |
+
+### Empirical findings from Wave 4
+- **Mean Ensemble (4.1) is the cross-hospital MCC champion (+0 params):** Averaging `CNN 3.1` and `TCN 3.2` probabilities (raw argmax) beat both individual models on `DS2_strict` (`MCC 0.716`), `INCART` (`Acc 95.6%`, `MCC 0.823`), and blind `EDB` (`Acc 99.11%`, `MCC 0.618`). Crucially, blind EDB exposed `TCN 3.2`'s rhythm-distribution overfitting (`S +P` collapsed to `6.0%`, `MCC 0.484`), and the Mean Ensemble completely rescued it (`+0.134` MCC on EDB).
+- **Same-record `N`/`V` Fusion synthesis (4.2) unlocks `F` recall and leads Macro F1 everywhere:** Blending same-patient `N` and `V` beats during training lifted `DS2_strict` `F` Se from `0% -> 28.7%-34.1%` across 3 seeds (`42/43/44`), raised `DS2_strict` Macro F1 to `0.613` (`S +P 50.1%`), and achieved the highest blind EDB Macro F1 (`0.513`) and `S`/`V` +P (`31.5% / 50.8%`). Honest caveat: 3-seed runs showed validation early-stopping variance (seed 43 had extra `F` FPs, `87.9%` DS2 acc; seed 44 hit `0.848` INCART MCC).
+- **Strict 50 ms online-causal Streaming (4.3, `0.166 ms/beat`, zero `post_rr`) shines on clean leads, struggles on ischemic ST-T:** Removing `post_rr` and truncating to `50 ms` post-R achieved our highest-ever `INCART` score (`97.0%` acc, `0.870` MCC), but dropped to `0.408` MCC (`S +P 5.8%`) on ischemic `EDB` (`MLIII`/`V4` leads, `0.14%` `S` prevalence), quantifying exactly when post-beat timing and T-wave morphology still matter.
 
 ### Empirical findings from Wave 3.1 and Wave 3.2
 

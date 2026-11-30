@@ -115,3 +115,11 @@ def test_tune_class_multipliers_patient_cv_runs_disjoint_folds() -> None:
     assert abs(float(mult[0]) - 1.0) < 1e-6
     assert 0.0 <= oof_f1 <= 1.0
     assert len(folds) == 3
+
+
+def test_edb_subject_aliasing_maps_multi_record_patients_to_79_subjects() -> None:
+    assert _extract_patient_id("edb", "e0118", []) == "edb_e0118"
+    assert _extract_patient_id("edb", "e0119", []) == "edb_e0118"
+    assert _extract_patient_id("edb", "e0122", []) == "edb_e0118"
+    assert _extract_patient_id("edb", "e0126", []) == "edb_e0123"
+    assert _extract_patient_id("edb", "e0103", []) == "edb_e0103"

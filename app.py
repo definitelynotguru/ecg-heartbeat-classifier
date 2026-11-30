@@ -703,6 +703,36 @@ def main() -> None:
                 )
             st.dataframe(pd.DataFrame(w3_rows), use_container_width=True, hide_index=True)
 
+        edb_path = Path("artifacts/metrics/wave4_edb_evaluation.json")
+        if edb_path.exists():
+            edb = json.loads(edb_path.read_text(encoding="utf-8"))
+            st.subheader(
+                f"Wave 4 Blind External EDB Validation "
+                f"({edb['num_records']} records, {edb['num_subjects']} subjects, {edb['num_beats']:,} beats)"
+            )
+            edb_rows = []
+            for label, key in (
+                ("CNN 3.1 (raw, 9.5k params)", "cnn_3_1_raw"),
+                ("TCN 3.2 (raw, 17.2k params)", "tcn_3_2_raw"),
+                ("Wave 4.1 Mean Ensemble (0.5/0.5)", "mean_ensemble_raw"),
+                ("Wave 4.2 Fusion Synth CNN", "fusion_4_2_raw"),
+                ("Wave 4.3 Streaming CNN (50ms, no post-RR)", "streaming_4_3_raw"),
+            ):
+                m = edb["models"][key]
+                o, e = m["overall"], m["ec57_gross"]
+                edb_rows.append(
+                    {
+                        "Model": label,
+                        "Accuracy": f"{o['accuracy']*100:.2f}%",
+                        "Macro F1": f"{o['macro_f1']:.4f}",
+                        "MCC": f"{o['mcc']:.4f}",
+                        "S Se / +P": f"{e['S']['Se']*100:.1f}% / {e['S']['+P']*100:.1f}%",
+                        "V Se / +P": f"{e['V']['Se']*100:.1f}% / {e['V']['+P']*100:.1f}%",
+                        "F Se / +P": f"{e['F']['Se']*100:.1f}% / {e['F']['+P']*100:.1f}%",
+                    }
+                )
+            st.dataframe(pd.DataFrame(edb_rows), use_container_width=True, hide_index=True)
+
         if ablations:
             st.subheader("Validation-Only Ablation Study (Used for Model Selection)")
             ab_df = pd.DataFrame(
