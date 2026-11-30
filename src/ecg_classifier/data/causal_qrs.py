@@ -35,11 +35,20 @@ def detect_qrs_causal(
     refractory_ms: float = 200.0,
     mwi_ms: float = 150.0,
     refine_back_ms: float = 90.0,
+    warmup_seconds: float = 1.5,
 ) -> CausalQRSResult:
-    """Detect QRS complexes strictly causally on a 1D ECG signal at `fs` Hz."""
+    """Detect QRS complexes strictly prefix-causally on a 1D ECG signal at `fs` Hz.
+
+    Strict prefix-invariance guarantee:
+      - Samples [0, warmup_samples) are used solely to warm up the adaptive threshold;
+        zero detections are emitted during warm-up.
+      - For every cutoff t >= 0, detections with detect_samples <= t on raw_signal
+        are identical to detections produced on raw_signal[:t + 1].
+    """
     arr = np.asarray(raw_signal, dtype=np.float64)
     n = arr.shape[0]
-    if n < fs:
+    warmup_samples = max(1, int(round(warmup_seconds * fs)))
+    if n <= warmup_samples:
         empty = np.empty((0,), dtype=np.int64)
         return CausalQRSResult(empty, empty, empty, np.empty((0,), dtype=np.float64))
 
@@ -62,9 +71,9 @@ def detect_qrs_causal(
     win = max(1, int(round(mwi_ms * fs / 1000.0)))
     mwi = lfilter(np.ones(win, dtype=np.float64) / win, [1.0], sq)
 
-    # 4. Strictly online peak state machine (causal init over first 1.5 s)
-    init_end = min(n, int(round(1.5 * fs)))
-    init_max = float(np.max(mwi[:init_end])) if init_end > 0 else 1e-6
+    # 4. Strictly prefix-causal peak state machine:
+    #    warm up thresholds on mwi[:warmup_samples], emit detections ONLY for t >= warmup_samples.
+    init_max = float(np.max(mwi[:warmup_samples]))
     spki = 0.5 * max(init_max, 1e-8)
     npki = 0.1 * max(init_max, 1e-8)
     thr = npki + 0.25 * (spki - npki)
@@ -81,7 +90,7 @@ def detect_qrs_causal(
     cand_start = 0
     cand_peak_val = 0.0
 
-    for t in range(1, n):
+    for t in range(warmup_samples, n):
         val = float(mwi[t])
         if not in_candidate:
             if (t - last_detect) >= refrac and val > thr:

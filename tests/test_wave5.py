@@ -105,13 +105,16 @@ def test_causal_qrs_detector_has_zero_future_sample_leakage() -> None:
     _, _, tp, fp, fn = match_detected_to_reference(res_a.r_peaks, true_peaks, tolerance_samples=54)
     assert tp >= 7, f"Expected >=7 detected peaks, got tp={tp}, fp={fp}, fn={fn}"
 
-    # Perturb raw ECG strictly AFTER decision_samples[3] -> beats 0..3 must be 100% identical!
-    cutoff = int(res_a.decision_samples[3]) + 1
-    raw_b = raw_a.copy()
-    rng = np.random.default_rng(7)
-    raw_b[cutoff:] += 50.0 * rng.standard_normal(len(raw_b) - cutoff)
+    # Strict prefix-invariance test across startup (t < 1.5s), boundary (t == 1.5s), and steady state (t > 1.5s):
+    # For EVERY cutoff t, detections emitted with detect_samples <= t on the full signal MUST
+    # equal detections produced when the detector receives ONLY raw_a[:t + 1].
+    for cutoff_sec in (0.5, 1.0, 1.49, 1.50, 2.2, 3.8, 6.5):
+        cutoff = int(round(cutoff_sec * fs))
+        res_prefix = detect_qrs_causal(raw_a[: cutoff + 1], fs=fs, post_samples=18)
+        mask = res_a.detect_samples <= cutoff
+        np.testing.assert_array_equal(res_prefix.r_peaks, res_a.r_peaks[mask])
+        np.testing.assert_array_equal(res_prefix.detect_samples, res_a.detect_samples[mask])
+        np.testing.assert_array_equal(res_prefix.decision_samples, res_a.decision_samples[mask])
 
-    res_b = detect_qrs_causal(raw_b, fs=fs, post_samples=18)
-    np.testing.assert_array_equal(res_a.r_peaks[:4], res_b.r_peaks[:4])
-    np.testing.assert_array_equal(res_a.detect_samples[:4], res_b.detect_samples[:4])
-    np.testing.assert_array_equal(res_a.decision_samples[:4], res_b.decision_samples[:4])
+    # Zero detections may ever be emitted during the 1.5 s warm-up window
+    assert np.all(res_a.detect_samples >= int(round(1.5 * fs)))

@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/python-3.11%2B-EAE7DF?style=flat-square&labelColor=111417" alt="Python 3.11+"/>
   <img src="https://img.shields.io/badge/pytorch-CPU--first-D49A4A?style=flat-square&labelColor=111417" alt="PyTorch CPU-first"/>
   <img src="https://img.shields.io/badge/params-9%2C466%20%2B%207%2C684-7B9EC4?style=flat-square&labelColor=111417" alt="9,466 + 7,684 parameters"/>
-  <img src="https://img.shields.io/badge/tests-45%20passed-6BA68E?style=flat-square&labelColor=111417" alt="45 tests passed"/>
+  <img src="https://img.shields.io/badge/tests-47%20passed-6BA68E?style=flat-square&labelColor=111417" alt="47 tests passed"/>
 </p>
 
 > **Research disclaimer:** This is a beat-level machine learning research project built on pre-annotated PhysioNet recordings. It is **not** a clinically validated diagnostic system and cannot replace a cardiologist.
@@ -107,8 +107,8 @@ Three empirical findings from Wave 5 separate cold-start ceilings from practical
 | **5-Min Labeled Enrollment** (eval `>5 min`) | `DS2_strict` (21 pts) | **0.839** *(cold 0.558)* | **0.909** *(cold 0.698)* | **85.2% / 90.5%** | **15.7** *(cold 57.7)* | **`ΔMCC = +0.211 [+0.056, +0.408]`** (`P=1.00`) |
 | **5-Min Labeled Enrollment** (eval `>5 min`) | `INCART` (32 pts) | **0.720** *(cold 0.625)* | **0.924** *(cold 0.778)* | **92.8% / 80.4%** | **12.0** *(cold 58.6)* | **`ΔMCC = +0.146 [+0.084, +0.198]`** (`P=1.00`) |
 | **5% Review Budget** (`Fusion 4.2` exact @ 5%) | `DS2` / `INCART` / `EDB` | — | **0.770 / 0.891 / 0.804** | `S +P`: **56.3% / 61.5% / 64.7%** | **44.0 / 37.8 / 6.0** | Frozen val-5% thr routes 7.7% / 8.0% / 4.4% |
-| **End-to-End Causal QRS + Stream CNN** | `DS2_strict` (21 pts) | 0.567 | 0.617 *(ref 0.678)* | 12.7% / 25.4% | 62.6 *(incl. spurious)* | QRS R/P `96.2% / 99.7%`, p95 **`72.3 ms`** |
-| **End-to-End Causal QRS + Stream CNN** | `INCART` (32 pts) | 0.528 | 0.677 *(ref 0.849)* | 73.7% / 23.8% | 207.9 *(incl. spurious)* | QRS R/P `84.1% / 95.5%`, p95 **`75.1 ms`** |
+| **End-to-End Causal QRS + Stream CNN** | `DS2_strict` (21 pts) | `0.567` *(joint `0.547`)* | 0.616 *(ref 0.678)* | 12.5% / 25.2% | 62.5 *(incl. spurious)* | Prefix-causal QRS `96.1% / 99.7%`, p95 **`72.3 ms`** |
+| **End-to-End Causal QRS + Stream CNN** | `INCART` (32 pts) | `0.528` *(joint `0.430`)* | 0.677 *(ref 0.849)* | 67.8% / 14.6% | 207.7 *(incl. spurious)* | QRS `84.0% / 95.5%`, p95 **`79.0 ms`** *(+3.89 ms resamp)* |
 
 - **5-minute labeled enrollment is the biggest real lever:** Freezing the CNN backbone and running 25 steps of L2-SP head-only tuning on each patient's first 5 minutes (~30 ms/patient on CPU) cuts `S` false alarms per hour by **73% on DS2** and **80% on INCART**, strictly evaluated on beats after minute 5.
 - **5% human review triage lifts `S` precision without retraining:** Routing the top 5% highest-entropy beats to review pushes accepted `S` positive predictivity to `56.3%` (DS2), `61.5%` (INCART), and `64.7%` (EDB, `6.0 S FP/h`).
@@ -172,7 +172,7 @@ streamlit run app.py
 Verify everything locally:
 
 ```bash
-pytest -v                       # 45 unit tests (splits, AAMI, causal sosfilt/QRS/RR/template/TCN, fusion, paired bootstrap, alarms, enrollment)
+pytest -v                       # 47 unit tests (splits, AAMI, prefix-causal QRS/sosfilt, DemoEngine, paired bootstrap, alarms, enrollment)
 python scripts/smoke_test.py    # End-to-end load -> train -> checkpoint -> predict check
 ```
 
@@ -192,7 +192,7 @@ ecg-heartbeat-classifier/
 │   ├── evaluation/            # EC57 metrics, S FP/h & review budget, patient & paired bootstrap CIs
 │   └── inference/             # Single-thread CPU predictor (0.075 ms/beat) + 1D Grad-CAM
 ├── scripts/                   # Reproducible train, evaluate, audit, and visual-rendering scripts
-├── tests/                     # 45 automated pytest checks
+├── tests/                     # 47 automated pytest checks
 ├── RESEARCH.md                # Full biomedical & ML literature review
 └── IMPLEMENTATION_PLAN.md     # Engineering spec and data contracts
 ```

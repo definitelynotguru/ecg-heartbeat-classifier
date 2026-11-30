@@ -66,6 +66,10 @@ def _eval_raw_db(
     matched_rec_ids: list[np.ndarray] = []
     total_hours = 0.0
     total_spurious_s = 0
+    joint_tp = [0, 0, 0, 0]
+    joint_fp = [0, 0, 0, 0]
+    joint_fn = [0, 0, 0, 0]
+    resample_buffers_ms: list[float] = []
 
     for rec_id in record_ids:
         rec_path = str(raw_dir / rec_id)
@@ -89,9 +93,11 @@ def _eval_raw_db(
 
         if orig_fs != 360:
             sig_360, ref_peaks_360 = causal_resample_linear(raw_sig, ref_samples_arr, orig_fs=orig_fs, target_fs=360)
+            resample_buffers_ms.append(1000.0 / float(orig_fs))
         else:
             sig_360 = raw_sig
             ref_peaks_360 = ref_samples_arr
+            resample_buffers_ms.append(0.0)
 
         if len(ref_peaks_360) > 1:
             total_hours += float(ref_peaks_360.max() - ref_peaks_360.min()) / (360.0 * 3600.0)
@@ -132,9 +138,16 @@ def _eval_raw_db(
         peak_to_pred = {int(rp): int(pr) for rp, pr in zip(part_det.r_peaks, det_preds)}
 
         matched_det_set = set(m_det.tolist())
+        matched_ref_set = set(m_ref.tolist())
         for d_idx, rp in enumerate(qrs.r_peaks):
-            if d_idx not in matched_det_set and peak_to_pred.get(int(rp), 0) == 1:
-                total_spurious_s += 1
+            if d_idx not in matched_det_set:
+                sp_cls = peak_to_pred.get(int(rp), 0)
+                joint_fp[sp_cls] += 1
+                if sp_cls == 1:
+                    total_spurious_s += 1
+        for r_idx, r_cls in enumerate(ref_labels_arr):
+            if r_idx not in matched_ref_set:
+                joint_fn[int(r_cls)] += 1
 
         rec_yt: list[int] = []
         rec_yp: list[int] = []
@@ -142,9 +155,16 @@ def _eval_raw_db(
         for d_i, r_i in zip(m_det, m_ref):
             rp_val = int(qrs.r_peaks[d_i])
             if rp_val in peak_to_pred:
-                rec_yt.append(int(ref_labels_arr[r_i]))
-                rec_yp.append(peak_to_pred[rp_val])
+                yt_c = int(ref_labels_arr[r_i])
+                yp_c = peak_to_pred[rp_val]
+                rec_yt.append(yt_c)
+                rec_yp.append(yp_c)
                 rec_rp.append(rp_val)
+                if yt_c == yp_c:
+                    joint_tp[yt_c] += 1
+                else:
+                    joint_fn[yt_c] += 1
+                    joint_fp[yp_c] += 1
         if rec_yt:
             matched_y_true.append(np.asarray(rec_yt, dtype=np.int64))
             matched_y_pred.append(np.asarray(rec_yp, dtype=np.int64))
@@ -154,6 +174,7 @@ def _eval_raw_db(
     det_recall = total_tp / max(total_tp + total_fn, 1)
     det_precision = total_tp / max(total_tp + total_fp, 1)
     delays = np.concatenate(all_delays) if all_delays else np.array([0.0])
+    resample_buffer_ms = float(max(resample_buffers_ms)) if resample_buffers_ms else 0.0
 
     y_t = np.concatenate(matched_y_true)
     y_p = np.concatenate(matched_y_pred)
@@ -163,6 +184,19 @@ def _eval_raw_db(
     alarms = compute_alarm_rates(y_t, y_p, rp_all, rec_all, fs=360.0)
     matched_s_fp = int(np.sum((y_p == 1) & (y_t != 1)))
     total_s_fph_incl_spurious = float((matched_s_fp + total_spurious_s) / max(total_hours, 1e-6))
+
+    # Joint event-level detection + classification metrics (missed ref = FN, spurious det = FP)
+    cls_names = ("N", "S", "V", "F")
+    joint_per_class = {}
+    joint_f1s = []
+    for c_idx, cname in enumerate(cls_names):
+        tp_c, fp_c, fn_c = int(joint_tp[c_idx]), int(joint_fp[c_idx]), int(joint_fn[c_idx])
+        se_c = tp_c / max(tp_c + fn_c, 1)
+        pp_c = tp_c / max(tp_c + fp_c, 1)
+        f1_c = (2 * tp_c) / max(2 * tp_c + fp_c + fn_c, 1)
+        joint_per_class[cname] = {"tp": tp_c, "fp": fp_c, "fn": fn_c, "recall": float(se_c), "precision": float(pp_c), "f1": float(f1_c)}
+        joint_f1s.append(f1_c)
+    joint_macro_f1 = float(np.mean(joint_f1s))
 
     # Measure single-beat CPU latency at threads=1
     x1 = np.zeros((1, 2, 108), dtype=np.float32)
@@ -184,8 +218,9 @@ def _eval_raw_db(
             "precision": float(det_precision),
             "median_delay_ms": float(np.median(delays)),
             "p95_delay_ms": float(np.percentile(delays, 95)),
+            "resample_buffer_ms": resample_buffer_ms,
             "single_beat_cnn_ms": float(infer_ms),
-            "total_p95_sample_to_decision_ms": float(np.percentile(delays, 95) + infer_ms),
+            "total_p95_sample_to_decision_ms": float(np.percentile(delays, 95) + resample_buffer_ms + infer_ms),
         },
         "matched_classification": {
             "matched_beats": int(len(y_t)),
@@ -195,15 +230,17 @@ def _eval_raw_db(
             "spurious_s_alarms": total_spurious_s,
             "total_s_fp_per_hour_incl_spurious": total_s_fph_incl_spurious,
         },
+        "joint_event_level": {
+            "macro_f1": joint_macro_f1,
+            "per_class": joint_per_class,
+        },
     }
     print(
         f"CAUSAL QRS END-TO-END ({name:10s}) | QRS R={det_recall*100:.2f}% P={det_precision*100:.2f}% | "
-        f"delay med={np.median(delays):.1f}ms p95={np.percentile(delays, 95):.1f}ms (+{infer_ms:.3f}ms CNN) | "
-        f"Acc={cls_metrics['overall']['accuracy']*100:.2f}% MF1={cls_metrics['overall']['macro_f1']:.4f} "
-        f"MCC={cls_metrics['overall']['mcc']:.4f} | "
-        f"S={cls_metrics['per_class']['S']['recall']*100:.1f}%/{cls_metrics['per_class']['S']['precision']*100:.1f}% "
-        f"V={cls_metrics['per_class']['V']['recall']*100:.1f}%/{cls_metrics['per_class']['V']['precision']*100:.1f}% | "
-        f"S_FP/h(incl.spurious)={total_s_fph_incl_spurious:.1f}"
+        f"p95={np.percentile(delays, 95):.1f}ms +{resample_buffer_ms:.2f}ms resamp +{infer_ms:.3f}ms CNN = {summary['detector']['total_p95_sample_to_decision_ms']:.1f}ms | "
+        f"Matched MF1={cls_metrics['overall']['macro_f1']:.4f} MCC={cls_metrics['overall']['mcc']:.4f} | "
+        f"Joint Event MF1={joint_macro_f1:.4f} (S={joint_per_class['S']['recall']*100:.1f}%/{joint_per_class['S']['precision']*100:.1f}%, V={joint_per_class['V']['recall']*100:.1f}%/{joint_per_class['V']['precision']*100:.1f}%) | "
+        f"S_FP/h={total_s_fph_incl_spurious:.1f}"
     )
     return summary
 
