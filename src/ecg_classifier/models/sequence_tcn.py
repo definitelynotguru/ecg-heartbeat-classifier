@@ -234,6 +234,30 @@ def predict_partition_sequence(
     return y_pred, probs_out
 
 
+@torch.no_grad()
+def predict_mean_ensemble(
+    encoder: ECGCNN1D,
+    tcn: CausalBeatTCN,
+    partition: BeatPartition,
+    tcn_weight: float = 0.5,
+    batch_size: int = 512,
+    device: torch.device | str = "cpu",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Combine Wave 3.1 CNN and Wave 3.2 CausalBeatTCN probabilities by weighted mean (raw argmax).
+
+    Returns (ens_pred, ens_probs, cnn_probs, tcn_probs), each probs array of shape (N, num_classes).
+    """
+    if not (0.0 <= tcn_weight <= 1.0):
+        raise ValueError(f"tcn_weight must be in [0, 1], got {tcn_weight}.")
+    feats = extract_partition_beat_features(encoder, partition, batch_size=batch_size, device=device)
+    cnn_logits = torch.from_numpy(feats[:, -tcn.num_classes :])
+    cnn_probs = F.softmax(cnn_logits, dim=1).numpy().astype(np.float32)
+    _, tcn_probs = predict_partition_sequence(tcn, feats, partition.record_ids, device=device)
+    ens_probs = ((1.0 - tcn_weight) * cnn_probs + tcn_weight * tcn_probs).astype(np.float32)
+    ens_pred = np.argmax(ens_probs, axis=1).astype(np.int64)
+    return ens_pred, ens_probs, cnn_probs, tcn_probs
+
+
 @dataclass
 class SequenceTrainResult:
     best_epoch: int

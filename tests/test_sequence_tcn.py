@@ -7,9 +7,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from ecg_classifier.data.dataset import BeatPartition
+from ecg_classifier.models.cnn1d import ECGCNN1D
 from ecg_classifier.models.sequence_tcn import (
     CausalBeatTCN,
     load_sequence_checkpoint,
+    predict_mean_ensemble,
     predict_partition_sequence,
     save_sequence_checkpoint,
 )
@@ -54,3 +57,27 @@ def test_causal_tcn_isolates_records_and_reloads_checkpoint(tmp_path: Path) -> N
 
     # Record R2 predictions must be completely unaffected by Record R1
     np.testing.assert_allclose(probs_a[15:], probs_b[15:], atol=1e-6)
+
+
+def test_mean_ensemble_averages_cnn_and_tcn_probabilities_exactly() -> None:
+    torch.manual_seed(3)
+    encoder = ECGCNN1D(num_classes=4, num_rr_features=9, in_channels=2)
+    tcn = CausalBeatTCN(in_dim=77, hidden_dim=16, num_classes=4, dilations=(1, 2))
+    rng = np.random.default_rng(11)
+    n = 12
+    part = BeatPartition(
+        X=rng.standard_normal((n, 256)).astype(np.float32),
+        y=np.zeros(n, dtype=np.int64),
+        record_ids=np.array(["100"] * n),
+        subject_ids=np.array(["100"] * n),
+        r_peaks=np.arange(n, dtype=np.int64) * 300,
+        raw_symbols=np.array(["N"] * n),
+        rr_features=np.ones((n, 6), dtype=np.float32),
+        template_residuals=np.zeros((n, 256), dtype=np.float32),
+        template_scalars=np.ones((n, 3), dtype=np.float32),
+    )
+    ens_pred, ens_probs, cnn_probs, tcn_probs = predict_mean_ensemble(encoder, tcn, part, tcn_weight=0.5)
+    assert ens_pred.shape == (n,)
+    assert ens_probs.shape == (n, 4)
+    np.testing.assert_allclose(ens_probs, 0.5 * cnn_probs + 0.5 * tcn_probs, atol=1e-6)
+    np.testing.assert_array_equal(ens_pred, np.argmax(ens_probs, axis=1))
