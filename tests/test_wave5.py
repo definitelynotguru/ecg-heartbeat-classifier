@@ -47,3 +47,71 @@ def test_review_budget_routes_uncertain_errors_and_improves_accepted_precision()
     assert np.isclose(exact5["realized_review_fraction"], 0.05)
     assert np.isclose(exact5["accepted_S_precision"], 1.0)
     assert np.isclose(exact5["accepted_accuracy"], 1.0)
+
+
+def test_enrollment_split_has_strict_zero_temporal_overlap() -> None:
+    from ecg_classifier.training.enrollment import split_record_enrollment_indices
+
+    fs = 360.0
+    # 10 minutes of beats at 1 Hz (600 beats) across 2 records
+    peaks_a = np.arange(0, 600) * 360
+    peaks_b = np.arange(0, 600) * 360 + 100
+    r_peaks = np.concatenate([peaks_a, peaks_b])
+    rec_ids = np.array(["100"] * 600 + ["101"] * 600)
+
+    splits = split_record_enrollment_indices(r_peaks, rec_ids, enrollment_seconds=300.0, fs=fs)
+    assert set(splits.keys()) == {"100", "101"}
+    for rec, (enr_idx, ev_idx) in splits.items():
+        assert len(set(enr_idx.tolist()) & set(ev_idx.tolist())) == 0
+        assert r_peaks[enr_idx].max() < r_peaks[ev_idx].min()
+        assert np.all(rec_ids[enr_idx] == rec)
+        assert np.all(rec_ids[ev_idx] == rec)
+
+
+def test_handcrafted_hgb_features_shape_and_finiteness() -> None:
+    from ecg_classifier.data.dataset import BeatPartition
+    from ecg_classifier.models.hgb_baseline import extract_handcrafted_features
+
+    rng = np.random.default_rng(0)
+    n = 32
+    part = BeatPartition(
+        X=rng.standard_normal((n, 256)).astype(np.float32),
+        y=rng.integers(0, 4, size=n, dtype=np.int64),
+        record_ids=np.array(["100"] * n),
+        subject_ids=np.array(["100"] * n),
+        raw_symbols=np.array(["N"] * n),
+        r_peaks=np.arange(n, dtype=np.int64) * 300,
+        rr_features=rng.standard_normal((n, 6)).astype(np.float32),
+        template_residuals=rng.standard_normal((n, 256)).astype(np.float32),
+        template_scalars=rng.standard_normal((n, 3)).astype(np.float32),
+    )
+    feats = extract_handcrafted_features(part)
+    assert feats.shape == (n, 27)
+    assert np.all(np.isfinite(feats))
+
+
+def test_causal_qrs_detector_has_zero_future_sample_leakage() -> None:
+    from ecg_classifier.data.causal_qrs import detect_qrs_causal, match_detected_to_reference
+
+    fs = 360
+    t = np.arange(0, 10 * fs, dtype=np.float64) / fs
+    # Synthetic 1 Hz ECG with sharp Gaussian R-peaks
+    raw_a = np.zeros_like(t)
+    true_peaks = np.arange(1, 10) * fs
+    for pk in true_peaks:
+        raw_a += 1.5 * np.exp(-0.5 * ((np.arange(len(t)) - pk) / 4.0) ** 2)
+
+    res_a = detect_qrs_causal(raw_a, fs=fs, post_samples=18)
+    _, _, tp, fp, fn = match_detected_to_reference(res_a.r_peaks, true_peaks, tolerance_samples=54)
+    assert tp >= 7, f"Expected >=7 detected peaks, got tp={tp}, fp={fp}, fn={fn}"
+
+    # Perturb raw ECG strictly AFTER decision_samples[3] -> beats 0..3 must be 100% identical!
+    cutoff = int(res_a.decision_samples[3]) + 1
+    raw_b = raw_a.copy()
+    rng = np.random.default_rng(7)
+    raw_b[cutoff:] += 50.0 * rng.standard_normal(len(raw_b) - cutoff)
+
+    res_b = detect_qrs_causal(raw_b, fs=fs, post_samples=18)
+    np.testing.assert_array_equal(res_a.r_peaks[:4], res_b.r_peaks[:4])
+    np.testing.assert_array_equal(res_a.detect_samples[:4], res_b.detect_samples[:4])
+    np.testing.assert_array_equal(res_a.decision_samples[:4], res_b.decision_samples[:4])
