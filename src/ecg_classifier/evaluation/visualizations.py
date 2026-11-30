@@ -381,8 +381,17 @@ def plot_prediction_examples(
         pred_cls = CLASS_NAMES[int(y_pred[idx])]
         conf = float(probs[idx, int(y_pred[idx])])
         rec_id = str(partition.record_ids[idx])
-        rr_vec = partition.rr_features[idx] if partition.rr_features is not None else None
-        cam, _, _ = compute_gradcam_1d(model, seg, target_class=int(y_pred[idx]), rr_features=rr_vec)
+        use_tmpl = model.in_channels == 2
+        aux_all = partition.aux_feature_array(use_template_scalars=use_tmpl)
+        rr_vec = aux_all[idx] if aux_all is not None else None
+        tmpl_res = partition.template_residuals[idx] if (use_tmpl and partition.template_residuals is not None) else None
+        cam, _, _ = compute_gradcam_1d(
+            model,
+            seg,
+            target_class=int(y_pred[idx]),
+            rr_features=rr_vec,
+            template_residual=tmpl_res,
+        )
 
         _plot_gradcam_waveform(ax, t_ms, seg, cam)
         status_color = "#5EA896" if correct else "#D45B4B"

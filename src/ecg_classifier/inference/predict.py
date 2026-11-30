@@ -13,6 +13,7 @@ import torch.nn.functional as F
 from ecg_classifier.data.annotations import CLASS_NAMES
 from ecg_classifier.data.preprocessing import bandpass_filter, normalize_window_zscore
 from ecg_classifier.data.rr_features import DEFAULT_RR_FEATURES
+from ecg_classifier.data.template_features import DEFAULT_TEMPLATE_SCALARS
 from ecg_classifier.models.cnn1d import ECGCNN1D
 from ecg_classifier.training.checkpoints import load_checkpoint
 
@@ -57,6 +58,13 @@ class ECGPredictor:
         model, info = load_checkpoint(path, device=device)
         return cls(model=model, checkpoint_info=info, device=device, class_multipliers=class_multipliers)
 
+    def _default_aux_vector(self) -> np.ndarray:
+        if self.model.num_rr_features == DEFAULT_RR_FEATURES.shape[0] + DEFAULT_TEMPLATE_SCALARS.shape[0]:
+            return np.concatenate([DEFAULT_RR_FEATURES, DEFAULT_TEMPLATE_SCALARS], axis=0).astype(np.float32)
+        if self.model.num_rr_features == DEFAULT_RR_FEATURES.shape[0]:
+            return DEFAULT_RR_FEATURES.copy()
+        return np.zeros((self.model.num_rr_features,), dtype=np.float32)
+
     @torch.no_grad()
     def predict_segment(
         self,
@@ -65,18 +73,33 @@ class ECGPredictor:
         apply_bandpass: bool = False,
         fs: int = 360,
         rr_features: np.ndarray | None = None,
+        template_residual: np.ndarray | None = None,
     ) -> BeatPrediction:
         """Predict heartbeat class for a single pre-segmented 1D ECG window."""
         t0 = time.perf_counter()
-        arr = np.asarray(segment, dtype=np.float32).reshape(-1)
-        if apply_bandpass:
-            arr = bandpass_filter(arr, fs=fs)
-        if apply_zscore:
-            arr = normalize_window_zscore(arr)
+        raw = np.asarray(segment, dtype=np.float32)
+        if raw.ndim == 2 and raw.shape[0] == self.model.in_channels:
+            x_np = raw
+        else:
+            arr = raw.reshape(-1)
+            if apply_bandpass:
+                arr = bandpass_filter(arr, fs=fs)
+            if apply_zscore:
+                arr = normalize_window_zscore(arr)
+            if self.model.in_channels == 2:
+                res = np.zeros_like(arr) if template_residual is None else np.asarray(template_residual, dtype=np.float32).reshape(-1)
+                x_np = np.stack([arr, res], axis=0)
+            else:
+                x_np = arr[None, :]
 
-        x = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0).to(self.device)
+        x = torch.from_numpy(x_np).unsqueeze(0).to(self.device)
         if self.model.num_rr_features > 0:
-            rr_arr = DEFAULT_RR_FEATURES if rr_features is None else np.asarray(rr_features, dtype=np.float32).reshape(-1)
+            if rr_features is None:
+                rr_arr = self._default_aux_vector()
+            else:
+                rr_arr = np.asarray(rr_features, dtype=np.float32).reshape(-1)
+                if rr_arr.shape[0] == DEFAULT_RR_FEATURES.shape[0] and self.model.num_rr_features == DEFAULT_RR_FEATURES.shape[0] + DEFAULT_TEMPLATE_SCALARS.shape[0]:
+                    rr_arr = np.concatenate([rr_arr, DEFAULT_TEMPLATE_SCALARS], axis=0)
             rr_t = torch.from_numpy(rr_arr).unsqueeze(0).to(self.device)
             logits = self.model(x, rr_t)
         else:
@@ -104,22 +127,27 @@ class ECGPredictor:
         rr_features: np.ndarray | None = None,
         class_multipliers: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Predict class indices and probability matrix for an array of shape (N, L)."""
+        """Predict class indices and probability matrix for (N, L) or (N, C, L) array."""
         arr = np.asarray(segments, dtype=np.float32)
-        if arr.ndim != 2:
-            raise ValueError(f"Expected 2D array (N, L), got shape {arr.shape}.")
+        if arr.ndim == 2:
+            if self.model.in_channels == 1:
+                arr = arr[:, None, :]
+            elif self.model.in_channels == 2:
+                arr = np.stack([arr, np.zeros_like(arr)], axis=1)
+        elif arr.ndim != 3 or arr.shape[1] != self.model.in_channels:
+            raise ValueError(f"Expected (N, L) or (N, {self.model.in_channels}, L), got shape {arr.shape}.")
 
         rr_arr: np.ndarray | None = None
         if self.model.num_rr_features > 0:
             if rr_features is None:
-                rr_arr = np.tile(DEFAULT_RR_FEATURES, (arr.shape[0], 1))
+                rr_arr = np.tile(self._default_aux_vector(), (arr.shape[0], 1))
             else:
                 rr_arr = np.asarray(rr_features, dtype=np.float32)
 
         probs_chunks: list[np.ndarray] = []
         n = arr.shape[0]
         for start in range(0, n, batch_size):
-            batch = torch.from_numpy(arr[start : start + batch_size]).unsqueeze(1).to(self.device)
+            batch = torch.from_numpy(arr[start : start + batch_size]).to(self.device)
             if rr_arr is not None:
                 rr_b = torch.from_numpy(rr_arr[start : start + batch_size]).to(self.device)
                 logits = self.model(batch, rr_b)

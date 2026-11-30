@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 
 def _ec57_summary(metrics: dict[str, Any]) -> dict[str, dict[str, float | int]]:
-    """Return ANSI/AAMI EC57 Se (sensitivity) and +P (positive predictivity) per class."""
+    """Return ANSI/AAMI EC57 gross Se (sensitivity) and +P (positive predictivity) per class."""
     out: dict[str, dict[str, float | int]] = {}
     for cls in CLASS_NAMES:
         pc = metrics["per_class"][cls]
@@ -47,6 +47,46 @@ def _ec57_summary(metrics: dict[str, Any]) -> dict[str, dict[str, float | int]]:
             "+P": round(float(pc["precision"]), 6),
             "Sp": round(float(pc["specificity"]), 6),
             "F1": round(float(pc["f1"]), 6),
+        }
+    return out
+
+
+def compute_ec57_record_average(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    record_ids: np.ndarray,
+) -> dict[str, dict[str, float | int]]:
+    """Compute ANSI/AAMI EC57 per-record average Se and +P (mean across records with support > 0)."""
+    yt = np.asarray(y_true, dtype=np.int64)
+    yp = np.asarray(y_pred, dtype=np.int64)
+    rids = np.asarray(record_ids)
+    unique_recs = sorted(set(rids.tolist()))
+
+    se_by_cls: dict[int, list[float]] = {c: [] for c in range(len(CLASS_NAMES))}
+    pp_by_cls: dict[int, list[float]] = {c: [] for c in range(len(CLASS_NAMES))}
+
+    for rec in unique_recs:
+        mask = rids == rec
+        yt_r = yt[mask]
+        yp_r = yp[mask]
+        for c in range(len(CLASS_NAMES)):
+            tp = int(np.sum((yt_r == c) & (yp_r == c)))
+            fn = int(np.sum((yt_r == c) & (yp_r != c)))
+            fp = int(np.sum((yt_r != c) & (yp_r == c)))
+            if tp + fn > 0:
+                se_by_cls[c].append(tp / (tp + fn))
+            if tp + fp > 0:
+                pp_by_cls[c].append(tp / (tp + fp))
+
+    out: dict[str, dict[str, float | int]] = {}
+    for c, cls in enumerate(CLASS_NAMES):
+        se_vals = se_by_cls[c]
+        pp_vals = pp_by_cls[c]
+        out[cls] = {
+            "n_records_with_true": len(se_vals),
+            "avg_Se": round(float(np.mean(se_vals)), 6) if se_vals else 0.0,
+            "n_records_with_pred": len(pp_vals),
+            "avg_+P": round(float(np.mean(pp_vals)), 6) if pp_vals else 0.0,
         }
     return out
 
@@ -120,6 +160,7 @@ def evaluate_held_out_test(
     figures_dir.mkdir(parents=True, exist_ok=True)
 
     predictor = ECGPredictor.from_checkpoint(checkpoint_path, device="cpu")
+    use_template = predictor.model.in_channels == 2
     test_part = partitions["test"]
     val_part = partitions["val"]
     train_part = partitions["train"]
@@ -127,7 +168,10 @@ def evaluate_held_out_test(
     class_multipliers: np.ndarray | None = None
     val_threshold_info: dict[str, Any] | None = None
     if tune_thresholds:
-        _, val_probs = predictor.predict_batch(val_part.X, rr_features=val_part.rr_features)
+        _, val_probs = predictor.predict_batch(
+            val_part.waveform_tensor_array(use_template_channel=use_template),
+            rr_features=val_part.aux_feature_array(use_template_scalars=use_template),
+        )
         raw_val_preds = np.argmax(val_probs, axis=1)
         raw_val_f1 = float(compute_classification_metrics(val_part.y, raw_val_preds)["overall"]["macro_f1"])
         class_multipliers, tuned_val_f1, cv_folds = tune_class_multipliers_patient_cv(
@@ -152,7 +196,10 @@ def evaluate_held_out_test(
         )
 
     logger.info("Running single held-out test evaluation on %d beats (%d subjects).", len(test_part.y), len(set(test_part.subject_ids.tolist())))
-    y_pred_raw, probs = predictor.predict_batch(test_part.X, rr_features=test_part.rr_features)
+    y_pred_raw, probs = predictor.predict_batch(
+        test_part.waveform_tensor_array(use_template_channel=use_template),
+        rr_features=test_part.aux_feature_array(use_template_scalars=use_template),
+    )
     cnn_metrics_raw = compute_classification_metrics(test_part.y, y_pred_raw)
 
     if class_multipliers is not None:
@@ -172,14 +219,17 @@ def evaluate_held_out_test(
     )
 
     ec57_per_class = _ec57_summary(cnn_metrics)
+    ec57_record_avg = compute_ec57_record_average(test_part.y, y_pred, test_part.record_ids)
     leave_out_sensitivity = compute_leave_out_sensitivity(test_part.y, y_pred, test_part.record_ids)
 
     logger.info("Evaluating reference baselines (MajorityClass and balanced LogisticRegression).")
     majority_metrics = evaluate_majority_baseline(train_part, test_part)
     logreg_metrics = evaluate_logistic_regression_baseline(train_part, test_part, seed=config.seed)
 
-    sample_rr = test_part.rr_features[0] if test_part.rr_features is not None else None
-    latency = measure_cpu_inference_latency(predictor, test_part.X[0], sample_rr=sample_rr, n_runs=200)
+    sample_seg = test_part.waveform_tensor_array(use_template_channel=use_template)[0]
+    sample_aux = test_part.aux_feature_array(use_template_scalars=use_template)
+    sample_rr = sample_aux[0] if sample_aux is not None else None
+    latency = measure_cpu_inference_latency(predictor, sample_seg, sample_rr=sample_rr, n_runs=200)
 
     # Save held-out test predictions for the interactive ECG Explorer dashboard.
     np.savez_compressed(
@@ -261,6 +311,7 @@ def evaluate_held_out_test(
         "test_metrics_cnn": cnn_metrics,
         "test_metrics_cnn_raw": cnn_metrics_raw,
         "ec57_per_class": ec57_per_class,
+        "ec57_record_average": ec57_record_avg,
         "leave_out_sensitivity": leave_out_sensitivity,
         "patient_bootstrap_ci": bootstrap_ci,
         "baselines": {

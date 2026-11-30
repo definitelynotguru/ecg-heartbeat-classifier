@@ -101,8 +101,10 @@ def train_model(
         torch.set_num_threads(min(2, torch.get_num_threads()))
 
     use_rr = bool(config.model.use_rr_features and config.model.num_rr_features > 0)
-    train_ds = ECGBeatDataset(train_part, use_rr_features=use_rr)
-    val_ds = ECGBeatDataset(val_part, use_rr_features=use_rr)
+    use_template = bool(config.model.use_template_channel)
+    in_channels = 2 if use_template else 1
+    train_ds = ECGBeatDataset(train_part, use_rr_features=use_rr, use_template_channel=use_template)
+    val_ds = ECGBeatDataset(val_part, use_rr_features=use_rr, use_template_channel=use_template)
 
     use_sampler = config.training.imbalance_strategy == "weighted_sampler"
     if use_sampler:
@@ -135,12 +137,14 @@ def train_model(
         num_workers=config.training.num_workers,
     )
 
+    aux_dim = int(train_ds.rr.shape[1]) if (use_rr and train_ds.rr is not None) else 0
     model = ECGCNN1D(
         num_classes=config.model.num_classes,
         channels=config.model.channels,
         kernel_sizes=config.model.kernel_sizes,
         dropout=config.model.dropout,
-        num_rr_features=config.model.num_rr_features if use_rr else 0,
+        num_rr_features=aux_dim,
+        in_channels=in_channels,
     ).to(device)
     n_params = model.count_trainable_parameters()
 

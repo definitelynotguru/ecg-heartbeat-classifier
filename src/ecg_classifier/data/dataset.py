@@ -20,6 +20,7 @@ from ecg_classifier.data.preprocessing import bandpass_filter
 from ecg_classifier.data.records import load_mitdb_record
 from ecg_classifier.data.rr_features import NUM_RR_FEATURES, compute_record_rr_features
 from ecg_classifier.data.segmentation import segment_record_beats
+from ecg_classifier.data.template_features import NUM_TEMPLATE_SCALARS, compute_record_template_features
 from ecg_classifier.data.splits import (
     ALL_MITDB_RECORDS,
     SplitDefinition,
@@ -40,19 +41,60 @@ class BeatPartition:
     r_peaks: np.ndarray  # int64, shape (N,)
     raw_symbols: np.ndarray  # str, shape (N,)
     rr_features: np.ndarray | None = None  # float32, shape (N, 6)
+    template_residuals: np.ndarray | None = None  # float32, shape (N, L)
+    template_scalars: np.ndarray | None = None  # float32, shape (N, 3)
+
+    def waveform_tensor_array(self, use_template_channel: bool = False) -> np.ndarray:
+        """Return (N, 1, L) or (N, 2, L) float32 waveform input array."""
+        x = self.X.astype(np.float32)
+        if not use_template_channel:
+            return x[:, None, :]
+        if self.template_residuals is None:
+            raise ValueError("use_template_channel=True requires partition.template_residuals.")
+        return np.stack([x, self.template_residuals.astype(np.float32)], axis=1)
+
+    def aux_feature_array(self, use_template_scalars: bool = False) -> np.ndarray | None:
+        """Return (N, 6) RR features or (N, 9) RR + template scalar features."""
+        if self.rr_features is None:
+            return None
+        rr = self.rr_features.astype(np.float32)
+        if not use_template_scalars:
+            return rr
+        if self.template_scalars is None:
+            raise ValueError("use_template_scalars=True requires partition.template_scalars.")
+        return np.concatenate([rr, self.template_scalars.astype(np.float32)], axis=1)
+
+
+def _compute_partition_templates(X: np.ndarray, record_ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Compute strictly causal per-record median beat templates across a partition."""
+    n, win_len = X.shape
+    residuals = np.zeros((n, win_len), dtype=np.float32)
+    scalars = np.zeros((n, NUM_TEMPLATE_SCALARS), dtype=np.float32)
+    for rec in sorted(set(record_ids.tolist())):
+        idx = np.flatnonzero(record_ids == rec)
+        res, sc = compute_record_template_features(X[idx])
+        residuals[idx] = res
+        scalars[idx] = sc
+    return residuals, scalars
 
 
 class ECGBeatDataset(Dataset):
     """Lightweight PyTorch Dataset wrapping a preprocessed BeatPartition."""
 
-    def __init__(self, partition: BeatPartition, use_rr_features: bool = False) -> None:
-        self.X = torch.from_numpy(partition.X).unsqueeze(1)  # (N, 1, L)
+    def __init__(
+        self,
+        partition: BeatPartition,
+        use_rr_features: bool = False,
+        use_template_channel: bool = False,
+    ) -> None:
+        self.X = torch.from_numpy(partition.waveform_tensor_array(use_template_channel=use_template_channel))
         self.y = torch.from_numpy(partition.y).long()
         self.use_rr_features = bool(use_rr_features)
         if self.use_rr_features:
-            if partition.rr_features is None:
+            aux = partition.aux_feature_array(use_template_scalars=use_template_channel)
+            if aux is None:
                 raise ValueError("use_rr_features=True requires partition.rr_features to be populated.")
-            self.rr = torch.from_numpy(partition.rr_features.astype(np.float32))
+            self.rr = torch.from_numpy(aux)
         else:
             self.rr = None
 
@@ -72,6 +114,11 @@ def save_partition(path: Path, partition: BeatPartition) -> None:
         if partition.rr_features is not None
         else np.zeros((partition.y.shape[0], NUM_RR_FEATURES), dtype=np.float32)
     )
+    if partition.template_residuals is not None and partition.template_scalars is not None:
+        t_res = partition.template_residuals.astype(np.float32)
+        t_sc = partition.template_scalars.astype(np.float32)
+    else:
+        t_res, t_sc = _compute_partition_templates(partition.X, partition.record_ids)
     np.savez_compressed(
         path,
         X=partition.X,
@@ -81,29 +128,38 @@ def save_partition(path: Path, partition: BeatPartition) -> None:
         r_peaks=partition.r_peaks,
         raw_symbols=partition.raw_symbols,
         rr_features=rr,
+        template_residuals=t_res,
+        template_scalars=t_sc,
     )
 
 
 def load_partition(path: Path) -> BeatPartition:
     with np.load(path, allow_pickle=False) as data:
+        X = data["X"].astype(np.float32)
+        rec_ids = data["record_ids"]
         if "rr_features" in data.files:
             rr = data["rr_features"].astype(np.float32)
         else:
-            # Backwards-compatible fallback for older caches without rr_features.
             r_peaks = data["r_peaks"].astype(np.int64)
-            rec_ids = data["record_ids"]
             rr = np.zeros((r_peaks.shape[0], NUM_RR_FEATURES), dtype=np.float32)
             for rec in sorted(set(rec_ids.tolist())):
                 idx = np.flatnonzero(rec_ids == rec)
                 rr[idx] = compute_record_rr_features(r_peaks[idx], fs=360)
+        if "template_residuals" in data.files and "template_scalars" in data.files:
+            t_res = data["template_residuals"].astype(np.float32)
+            t_sc = data["template_scalars"].astype(np.float32)
+        else:
+            t_res, t_sc = _compute_partition_templates(X, rec_ids)
         return BeatPartition(
-            X=data["X"].astype(np.float32),
+            X=X,
             y=data["y"].astype(np.int64),
-            record_ids=data["record_ids"],
+            record_ids=rec_ids,
             subject_ids=data["subject_ids"],
             r_peaks=data["r_peaks"].astype(np.int64),
             raw_symbols=data["raw_symbols"],
             rr_features=rr,
+            template_residuals=t_res,
+            template_scalars=t_sc,
         )
 
 
@@ -117,11 +173,20 @@ def _concat_partitions(items: list[BeatPartition], window_len: int) -> BeatParti
             r_peaks=np.empty((0,), dtype=np.int64),
             raw_symbols=np.empty((0,), dtype="<U4"),
             rr_features=np.empty((0, NUM_RR_FEATURES), dtype=np.float32),
+            template_residuals=np.empty((0, window_len), dtype=np.float32),
+            template_scalars=np.empty((0, NUM_TEMPLATE_SCALARS), dtype=np.float32),
         )
+    X_cat = np.concatenate([p.X for p in items], axis=0)
+    rec_cat = np.concatenate([p.record_ids for p in items], axis=0)
+    if all(p.template_residuals is not None and p.template_scalars is not None for p in items):
+        t_res = np.concatenate([p.template_residuals for p in items], axis=0)  # type: ignore[arg-type]
+        t_sc = np.concatenate([p.template_scalars for p in items], axis=0)  # type: ignore[arg-type]
+    else:
+        t_res, t_sc = _compute_partition_templates(X_cat, rec_cat)
     return BeatPartition(
-        X=np.concatenate([p.X for p in items], axis=0),
+        X=X_cat,
         y=np.concatenate([p.y for p in items], axis=0),
-        record_ids=np.concatenate([p.record_ids for p in items], axis=0),
+        record_ids=rec_cat,
         subject_ids=np.concatenate([p.subject_ids for p in items], axis=0),
         r_peaks=np.concatenate([p.r_peaks for p in items], axis=0),
         raw_symbols=np.concatenate([p.raw_symbols for p in items], axis=0),
@@ -134,6 +199,8 @@ def _concat_partitions(items: list[BeatPartition], window_len: int) -> BeatParti
             ],
             axis=0,
         ),
+        template_residuals=t_res,
+        template_scalars=t_sc,
     )
 
 

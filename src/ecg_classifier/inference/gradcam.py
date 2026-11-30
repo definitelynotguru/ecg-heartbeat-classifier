@@ -7,6 +7,7 @@ import torch
 import torch.nn.functional as F
 
 from ecg_classifier.data.rr_features import DEFAULT_RR_FEATURES
+from ecg_classifier.data.template_features import DEFAULT_TEMPLATE_SCALARS
 from ecg_classifier.models.cnn1d import ECGCNN1D
 
 
@@ -16,6 +17,7 @@ def compute_gradcam_1d(
     target_class: int | None = None,
     device: torch.device | str = "cpu",
     rr_features: np.ndarray | None = None,
+    template_residual: np.ndarray | None = None,
 ) -> tuple[np.ndarray, int, np.ndarray]:
     """Compute a normalized [0, 1] 1D Grad-CAM saliency map for a single beat segment.
 
@@ -23,13 +25,31 @@ def compute_gradcam_1d(
     """
     model.eval()
     arr = np.asarray(segment, dtype=np.float32)
-    if arr.ndim != 1:
-        raise ValueError(f"Expected 1D beat segment, got shape {arr.shape}.")
+    if arr.ndim == 2 and arr.shape[0] == model.in_channels:
+        x_np = arr
+        win_len = int(arr.shape[1])
+    elif arr.ndim == 1:
+        win_len = int(arr.shape[0])
+        if model.in_channels == 2:
+            res = np.zeros_like(arr) if template_residual is None else np.asarray(template_residual, dtype=np.float32).reshape(-1)
+            x_np = np.stack([arr, res], axis=0)
+        else:
+            x_np = arr[None, :]
+    else:
+        raise ValueError(f"Expected 1D beat segment or (C, L) array, got shape {arr.shape}.")
 
-    x = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0).to(device)  # (1, 1, L)
+    x = torch.from_numpy(x_np).unsqueeze(0).to(device)
     rr_t: torch.Tensor | None = None
     if model.num_rr_features > 0:
-        rr_arr = DEFAULT_RR_FEATURES if rr_features is None else np.asarray(rr_features, dtype=np.float32).reshape(-1)
+        if rr_features is None:
+            if model.num_rr_features == DEFAULT_RR_FEATURES.shape[0] + DEFAULT_TEMPLATE_SCALARS.shape[0]:
+                rr_arr = np.concatenate([DEFAULT_RR_FEATURES, DEFAULT_TEMPLATE_SCALARS], axis=0)
+            else:
+                rr_arr = DEFAULT_RR_FEATURES
+        else:
+            rr_arr = np.asarray(rr_features, dtype=np.float32).reshape(-1)
+            if rr_arr.shape[0] == DEFAULT_RR_FEATURES.shape[0] and model.num_rr_features == DEFAULT_RR_FEATURES.shape[0] + DEFAULT_TEMPLATE_SCALARS.shape[0]:
+                rr_arr = np.concatenate([rr_arr, DEFAULT_TEMPLATE_SCALARS], axis=0)
         rr_t = torch.from_numpy(rr_arr).unsqueeze(0).to(device)
     activations: list[torch.Tensor] = []
     gradients: list[torch.Tensor] = []
@@ -58,7 +78,7 @@ def compute_gradcam_1d(
         grad = gradients[0].detach()  # (1, C, T)
         weights = grad.mean(dim=2, keepdim=True)  # (1, C, 1)
         cam = F.relu((weights * act).sum(dim=1, keepdim=True))  # (1, 1, T)
-        cam_upsampled = F.interpolate(cam, size=arr.shape[0], mode="linear", align_corners=False)
+        cam_upsampled = F.interpolate(cam, size=win_len, mode="linear", align_corners=False)
         cam_np = cam_upsampled.squeeze().cpu().numpy().astype(np.float32)
 
         max_val = float(cam_np.max())

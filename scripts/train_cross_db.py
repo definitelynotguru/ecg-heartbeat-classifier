@@ -14,9 +14,13 @@ from ecg_classifier.config import load_config
 from ecg_classifier.data.annotations import CLASS_NAMES
 from ecg_classifier.data.dataset import _concat_partitions, load_partition, prepare_datasets
 from ecg_classifier.evaluation.bootstrap import patient_bootstrap_ci
-from ecg_classifier.evaluation.evaluate import _ec57_summary, compute_leave_out_sensitivity
+from ecg_classifier.evaluation.evaluate import (
+    _ec57_summary,
+    compute_ec57_record_average,
+    compute_leave_out_sensitivity,
+)
 from ecg_classifier.evaluation.metrics import compute_classification_metrics
-from ecg_classifier.evaluation.thresholds import tune_class_multipliers
+from ecg_classifier.evaluation.thresholds import tune_class_multipliers_patient_cv
 from ecg_classifier.inference.predict import ECGPredictor
 from ecg_classifier.training.train import train_model
 
@@ -32,7 +36,11 @@ def evaluate_partition(
     n_bootstrap: int = 1000,
     include_leave_out: bool = False,
 ) -> dict[str, Any]:
-    y_pred_raw, probs = predictor.predict_batch(part.X, rr_features=part.rr_features)
+    use_template = predictor.model.in_channels == 2
+    y_pred_raw, probs = predictor.predict_batch(
+        part.waveform_tensor_array(use_template_channel=use_template),
+        rr_features=part.aux_feature_array(use_template_scalars=use_template),
+    )
     y_pred = np.argmax(probs * multipliers[None, :], axis=1).astype(np.int64)
     metrics_tuned = compute_classification_metrics(part.y, y_pred)
     metrics_raw = compute_classification_metrics(part.y, y_pred_raw)
@@ -49,6 +57,7 @@ def evaluate_partition(
         "metrics_tuned": metrics_tuned,
         "metrics_raw": metrics_raw,
         "ec57_tuned": _ec57_summary(metrics_tuned),
+        "ec57_record_average": compute_ec57_record_average(part.y, y_pred, part.record_ids),
         "patient_bootstrap_ci": boot,
     }
     if include_leave_out:
@@ -87,8 +96,17 @@ def main() -> None:
     )
 
     predictor = ECGPredictor.from_checkpoint(ckpt_path, device="cpu")
-    _, val_probs = predictor.predict_batch(mitdb_parts["val"].X, rr_features=mitdb_parts["val"].rr_features)
-    multipliers, tuned_val_f1 = tune_class_multipliers(mitdb_parts["val"].y, val_probs)
+    use_template = predictor.model.in_channels == 2
+    _, val_probs = predictor.predict_batch(
+        mitdb_parts["val"].waveform_tensor_array(use_template_channel=use_template),
+        rr_features=mitdb_parts["val"].aux_feature_array(use_template_scalars=use_template),
+    )
+    multipliers, tuned_val_f1, _ = tune_class_multipliers_patient_cv(
+        mitdb_parts["val"].y,
+        val_probs,
+        mitdb_parts["val"].subject_ids,
+        n_splits=5,
+    )
     logger.info(
         "Cross-DB validation tuning: best_epoch=%d, raw_val_f1=%.4f, tuned_val_f1=%.4f, mult=%s",
         res.best_epoch,

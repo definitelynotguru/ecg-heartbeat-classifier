@@ -52,7 +52,8 @@ class ModelConfig:
     kernel_sizes: tuple[int, ...] = (7, 5, 3)
     dropout: float = 0.3
     use_rr_features: bool = True
-    num_rr_features: int = 6
+    num_rr_features: int = 9
+    use_template_channel: bool = True
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,7 @@ class ExperimentConfig:
             "seed": self.seed,
             "data": asdict(self.data),
             "rr_features_version": 1,
+            "template_features_version": 1,
         }
         canonical = json.dumps(payload, sort_keys=True)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
@@ -133,7 +135,8 @@ def load_config(config_path: str | Path) -> ExperimentConfig:
             kernel_sizes=tuple(int(k) for k in model_raw.get("kernel_sizes", (7, 5, 3))),
             dropout=float(model_raw.get("dropout", 0.3)),
             use_rr_features=bool(model_raw.get("use_rr_features", True)),
-            num_rr_features=int(model_raw.get("num_rr_features", 6)),
+            num_rr_features=int(model_raw.get("num_rr_features", 9)),
+            use_template_channel=bool(model_raw.get("use_template_channel", True)),
         ),
         training=TrainingConfig(
             batch_size=int(training_raw.get("batch_size", 256)),

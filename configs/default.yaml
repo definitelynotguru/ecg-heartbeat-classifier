@@ -28,7 +28,8 @@ model:
   kernel_sizes: [7, 5, 3]
   dropout: 0.3
   use_rr_features: true
-  num_rr_features: 6
+  num_rr_features: 9
+  use_template_channel: true
 
 training:
   batch_size: 256

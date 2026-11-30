@@ -547,8 +547,17 @@ def main() -> None:
 
             cam = None
             if show_gradcam:
-                rr_vec = test_part.rr_features[idx] if test_part.rr_features is not None else None
-                cam, _, _ = compute_gradcam_1d(predictor.model, seg, target_class=int(test_y_pred[idx]), rr_features=rr_vec)
+                use_tmpl = predictor.model.in_channels == 2
+                aux_all = test_part.aux_feature_array(use_template_scalars=use_tmpl)
+                rr_vec = aux_all[idx] if aux_all is not None else None
+                tmpl_res = test_part.template_residuals[idx] if (use_tmpl and test_part.template_residuals is not None) else None
+                cam, _, _ = compute_gradcam_1d(
+                    predictor.model,
+                    seg,
+                    target_class=int(test_y_pred[idx]),
+                    rr_features=rr_vec,
+                    template_residual=tmpl_res,
+                )
 
             fig = plot_interactive_beat(
                 segment=seg,
@@ -731,9 +740,13 @@ def main() -> None:
                         st.session_state["demo_local_rr"] = float(rr[2])
                         med = float(rr[0] / max(rr[3], 1e-4))
                         st.session_state["demo_med_rr"] = float(np.clip(med, 0.25, 2.5))
+                    if test_part.template_residuals is not None:
+                        st.session_state["demo_template_residual"] = test_part.template_residuals[chosen].tolist()
+                    if test_part.template_scalars is not None:
+                        st.session_state["demo_template_scalars"] = test_part.template_scalars[chosen].tolist()
                     st.session_state["demo_note"] = (
                         f"Loaded held-out {cname} beat from Record {test_part.record_ids[chosen]} "
-                        "(bandpass-filtered, z-scored, with real patient RR timing)."
+                        "(bandpass-filtered, z-scored, with real patient RR timing and causal template residual)."
                     )
                     st.session_state["demo_needs_norm"] = False
 
@@ -742,6 +755,8 @@ def main() -> None:
             raw_text = uploaded.read().decode("utf-8")
             vals = [float(tok) for tok in raw_text.replace("\n", ",").split(",") if tok.strip()]
             st.session_state["demo_segment"] = vals
+            st.session_state["demo_template_residual"] = None
+            st.session_state["demo_template_scalars"] = None
             st.session_state["demo_note"] = f"Uploaded {len(vals)} samples from {uploaded.name}. Adjust RR timing below if known."
             st.session_state["demo_needs_norm"] = True
 
@@ -789,9 +804,29 @@ def main() -> None:
                 )
                 return
 
-            pred = predictor.predict_segment(parsed, rr_features=rr_vec, apply_zscore=apply_zscore, apply_bandpass=False)
+            tmpl_res_list = st.session_state.get("demo_template_residual")
+            tmpl_sc_list = st.session_state.get("demo_template_scalars")
+            tmpl_res = np.asarray(tmpl_res_list, dtype=np.float32) if tmpl_res_list is not None else None
+            aux_vec = (
+                np.concatenate([rr_vec, np.asarray(tmpl_sc_list, dtype=np.float32)], axis=0)
+                if (tmpl_sc_list is not None and predictor.model.num_rr_features == 9)
+                else rr_vec
+            )
+            pred = predictor.predict_segment(
+                parsed,
+                rr_features=aux_vec,
+                template_residual=tmpl_res,
+                apply_zscore=apply_zscore,
+                apply_bandpass=False,
+            )
             normed_for_cam = (parsed - parsed.mean()) / (parsed.std() + 1e-8) if apply_zscore else parsed
-            cam, _, _ = compute_gradcam_1d(predictor.model, normed_for_cam, target_class=pred.predicted_idx, rr_features=rr_vec)
+            cam, _, _ = compute_gradcam_1d(
+                predictor.model,
+                normed_for_cam,
+                target_class=pred.predicted_idx,
+                rr_features=aux_vec,
+                template_residual=tmpl_res,
+            )
 
             r1, r2, r3 = st.columns(3)
             r1.metric("Predicted Class", f"{pred.predicted_class}", CLASS_DESCRIPTIONS[pred.predicted_class])
