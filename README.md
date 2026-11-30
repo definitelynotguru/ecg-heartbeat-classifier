@@ -6,8 +6,8 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-5EA896?style=flat-square" alt="MIT License"/></a>
   <img src="https://img.shields.io/badge/python-3.11%2B-EAE6DF?style=flat-square&labelColor=141615" alt="Python 3.11+"/>
   <img src="https://img.shields.io/badge/pytorch-CPU--first-D49A4A?style=flat-square&labelColor=141615" alt="PyTorch CPU-first"/>
-  <img src="https://img.shields.io/badge/params-9%2C336-9B85B0?style=flat-square&labelColor=141615" alt="9,336 parameters"/>
-  <img src="https://img.shields.io/badge/tests-26%20passed-5EA896?style=flat-square&labelColor=141615" alt="26 tests passed"/>
+  <img src="https://img.shields.io/badge/params-9%2C466%20%2B%207%2C684-9B85B0?style=flat-square&labelColor=141615" alt="9,466 + 7,684 parameters"/>
+  <img src="https://img.shields.io/badge/tests-32%20passed-5EA896?style=flat-square&labelColor=141615" alt="32 tests passed"/>
 </p>
 
 > **Research disclaimer:** This is a beat-level machine learning research project built on pre-annotated PhysioNet recordings. It is **not** a medical device and cannot diagnose patients or replace a cardiologist.
@@ -20,8 +20,8 @@ Every 24-hour heart monitor (Holter) records roughly **100,000 heartbeats** per 
 
 This project builds a **small, honest, CPU-first 1D CNN** that classifies single heartbeats on **completely unseen patients** and **unseen hospital databases**:
 
-- **Fast and tiny:** `9,336` trainable parameters (~37 KB), running at **`0.84 ms` median per beat on a standard CPU**.
-- **Morphology + rhythm timing:** Combines a 256-sample beat waveform with **6 patient-normalized RR-interval features** (previous RR, next RR, local mean RR, and ratios normalized by each patient's causal running median).
+- **Fast and tiny:** `9,466`-parameter beat encoder (`ECGCNN1D`) plus an optional `7,684`-parameter strictly causal beat-sequence TCN head (`CausalBeatTCN`, 31-beat receptive field), all CPU-first.
+- **Morphology + patient template + rhythm context:** Feeds each 256-sample beat alongside its **strictly causal patient-template residual** `(beat - running_median_template)`, **6 patient-normalized RR features**, and **3 template-residual scalars** (cosine correlation, QRS RMS, P-wave RMS), optionally refined over 31 causal beats by `CausalBeatTCN`.
 - **Zero patient leakage:** Train, validation, and test splits share **0 people**, including keeping MIT-BIH records `201` and `202` (same patient) in the same split.
 - **Cross-database verified:** Trained on MIT-BIH (`DS1_strict`) plus **SVDB** (78 records, resampled 128 to 360 Hz) and tested blind on **St Petersburg INCART** (32 unseen patients, 75 records, 175,806 beats, resampled 257 to 360 Hz).
 - **Interactive dashboard:** A mobile-ready dark Streamlit app (`app.py`) with a live Bayer 4x4 dithered ECG oscilloscope, 1D Grad-CAM beat explorer, and single-beat inference demo.
@@ -61,7 +61,7 @@ Classic splits accidentally put record `201` in train and record `202` in test e
 
 ---
 
-## Honest results: v1 baseline -> Wave 1 -> Wave 2 (cross-database)
+## Honest results: v1 -> Wave 1 -> Wave 2 -> Wave 3.1 -> Wave 3.2
 
 <p align="center">
   <img src="docs/figures/split_and_results_dither.png" alt="Held-out model comparison and per-class results in Bayer dither" width="100%"/>
@@ -74,9 +74,20 @@ Classic splits accidentally put record `201` in train and record `202` in test e
 | Majority baseline (always `N`) | MIT-BIH `DS2_strict` (21 pts) | 88.7% | 0.235 | 0.250 | 0.000 | 0.0% / 0.0% | 0.0% / 0.0% |
 | Logistic Regression (balanced) | MIT-BIH `DS2_strict` (21 pts) | 54.9% | 0.330 | 0.411 | 0.148 | 44.3% / 6.7% | 55.6% / 44.6% |
 | **v1 CNN** (morphology only, 9,300 params) | MIT-BIH `DS2_strict` (21 pts) | 74.3% | 0.359 | 0.430 | 0.290 | 2.6% / 0.8% | 92.6% / 42.0% |
-| **Wave 1 CNN** (+6 RR, sqrt-inv, val thresholds, 9,336 params) | MIT-BIH `DS2_strict` (21 pts) | **91.9%** | **0.494** | 0.486 | **0.591** | 15.5% / 15.6% | 82.1% / **90.4%** |
-| **Wave 2 CNN** (MIT-BIH + SVDB, 9,336 params) | MIT-BIH `DS2_strict` (21 pts) | 90.2% | 0.481 | 0.524 | 0.580 | **21.2%** / **19.3%** | **94.8%** / 65.1% |
-| **Wave 2 CNN** (MIT-BIH + SVDB, 9,336 params) | **External INCART (32 unseen pts)** | 87.4% | 0.491 | **0.691** | **0.637** | **89.7%** / 16.0% | **89.0%** / 63.6% |
+| **Wave 1 CNN** (+6 RR, 9,336 params) | MIT-BIH `DS2_strict` (21 pts) | 91.9% | 0.494 | 0.486 | 0.591 | 15.5% / 15.6% | 82.1% / 90.4% |
+| **Wave 2 CNN** (MIT-BIH + SVDB, 9,336 params) | MIT-BIH `DS2_strict` (21 pts) | 90.2% | 0.481 | 0.524 | 0.580 | 21.2% / 19.3% | 94.8% / 65.1% |
+| **Wave 2 CNN** (MIT-BIH + SVDB, 9,336 params) | External INCART (32 unseen pts) | 87.4% | 0.491 | 0.691 | 0.637 | 89.7% / 16.0% | 89.0% / 63.6% |
+| **Wave 3.1 CNN** (+causal template channel + 3 scalars, 9,466 params) | MIT-BIH `DS2_strict` (21 pts) | 92.7% | 0.532 | 0.541 | 0.646 | 24.7% / 24.7% | 95.5% / 88.4% |
+| **Wave 3.1 Cross-DB** (MIT-BIH + SVDB, 9,466 params) | MIT-BIH `DS2_strict` (21 pts) | 92.2% | 0.539 | 0.563 | 0.643 | 32.7% / 29.4% | 97.3% / 81.6% |
+| **Wave 3.1 Cross-DB** (MIT-BIH + SVDB, 9,466 params) | **External INCART (32 unseen pts)** | 92.2% | **0.566** | **0.754** | 0.732 | **90.5%** / **24.6%** | 89.3% / **90.0%** |
+| **Wave 3.2 TCN** (MIT-BIH, +7,684 params, RF=31 beats) | MIT-BIH `DS2_strict` (21 pts) | **93.7%** | 0.553 | 0.557 | **0.689** | 30.4% / 36.4% | 94.4% / 86.8% |
+| **Wave 3.2 Cross-DB TCN** (raw argmax, 17,150 total params) | MIT-BIH `DS2_strict` (21 pts) | 93.3% | **0.561** | **0.587** | **0.689** | **40.6%** / **41.0%** | **97.7%** / 77.8% |
+| **Wave 3.2 Cross-DB TCN** (raw argmax, 17,150 total params) | **External INCART (32 unseen pts)** | **94.1%** | 0.565 | 0.708 | **0.785** | 85.9% / 22.0% | **92.0%** / 87.8% |
+
+### Empirical findings from Wave 3.1 and Wave 3.2
+- **Patient-template subtraction solved the measured morphology bottleneck (Wave 3.1):** Auditing Wave 1 `S` false positives (`1,494` total) showed `48.6%` came from patient-specific bundle-branch `N` beats (Records 111 `LBBB`, 212 `RBBB`, 231) and `24.0%` from `V` misrouted to `S`. Adding the strictly causal 32-beat median template residual channel (`+130` params) wiped Records 111 and 212 off the top-8 FP list, cut `V -> S` FPs by `72%` (`358 -> 100`), and jumped INCART `V` +P from `63.6% -> 90.0%` and `S` +P from `16.0% -> 24.6%`.
+- **Causal 31-beat TCN cut rhythm-context false positives (Wave 3.2):** After Wave 3.1, `78.7%` of remaining `S` FPs (`1,059/1,345`) were AF/flutter/sinus-arrhythmia rhythm context. Adding `CausalBeatTCN` (`7,684` params) cut sinus-arrhythmia FPs on Record 113 by `93.6%` (`249 -> 16`), lifted MIT-BIH `S` +P to `36.4%` (`41.0%` raw Cross-DB), and pushed Cross-DB INCART accuracy to `94.1%` and MCC to `0.785` (raw argmax).
+- **Calibration lesson (raw vs 5-patient threshold tuning):** On Wave 3.2 Cross-DB, applying `S/V` multipliers tuned on 5 MIT-BIH validation patients hurt both `DS2_strict` (`S +P: 41.0% -> 34.1%`) and external `INCART` (`S +P: 22.0% -> 13.9%`, `MCC: 0.785 -> 0.717`) compared to raw argmax. Both raw and tuned numbers are saved in `artifacts/metrics/wave3_sequence_evaluation.json`.
 
 ### Single-patient sensitivity audit (leave-out Records 232 and 213)
 In MIT-BIH `DS2_strict`, two patients dominate minority counts: **Record 232** holds `1,382` of `1,782` `S` beats (mostly sustained atrial rhythm) and **Record 213** holds `362` of `387` `F` beats. Reporting both full and leave-out numbers keeps one recording from hiding real behavior:

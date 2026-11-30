@@ -678,6 +678,31 @@ def main() -> None:
                 )
             st.dataframe(pd.DataFrame(cdb_rows), use_container_width=True, hide_index=True)
 
+        wave3_seq_path = Path("artifacts/metrics/wave3_sequence_evaluation.json")
+        if wave3_seq_path.exists():
+            w3 = json.loads(wave3_seq_path.read_text(encoding="utf-8"))
+            st.subheader(f"Wave 3.2 Causal Beat-Sequence TCN ({w3['total_parameters']:,} total params, RF={w3['receptive_field_beats']} beats)")
+            w3_rows = []
+            for label, block, mode in (
+                ("MIT-BIH Only -> DS2_strict (tuned)", w3["mitdb_only"]["ds2_strict"], "metrics_tuned"),
+                ("Cross-DB -> DS2_strict (raw argmax)", w3["cross_db"]["ds2_strict"], "metrics_raw"),
+                ("Cross-DB -> External INCART (raw argmax)", w3["cross_db"]["incartdb_external"], "metrics_raw"),
+            ):
+                ov = block[mode]["overall"]
+                pc = block[mode]["per_class"]
+                w3_rows.append(
+                    {
+                        "Evaluation": label,
+                        "Accuracy": round(ov["accuracy"], 4),
+                        "Macro F1": round(ov["macro_f1"], 4),
+                        "Bal Acc": round(ov["balanced_accuracy"], 4),
+                        "MCC": round(ov["mcc"], 4),
+                        "S Se / +P": f"{pc['S']['recall']*100:.1f}% / {pc['S']['precision']*100:.1f}%",
+                        "V Se / +P": f"{pc['V']['recall']*100:.1f}% / {pc['V']['precision']*100:.1f}%",
+                    }
+                )
+            st.dataframe(pd.DataFrame(w3_rows), use_container_width=True, hide_index=True)
+
         if ablations:
             st.subheader("Validation-Only Ablation Study (Used for Model Selection)")
             ab_df = pd.DataFrame(
