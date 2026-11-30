@@ -4,10 +4,11 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-5EA896?style=flat-square" alt="MIT License"/></a>
+  <a href="https://github.com/definitelynotguru/ecg-heartbeat-classifier/actions/workflows/ci.yml"><img src="https://github.com/definitelynotguru/ecg-heartbeat-classifier/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <img src="https://img.shields.io/badge/python-3.11%2B-EAE6DF?style=flat-square&labelColor=141615" alt="Python 3.11+"/>
   <img src="https://img.shields.io/badge/pytorch-CPU--first-D49A4A?style=flat-square&labelColor=141615" alt="PyTorch CPU-first"/>
   <img src="https://img.shields.io/badge/params-9%2C466%20%2B%207%2C684-9B85B0?style=flat-square&labelColor=141615" alt="9,466 + 7,684 parameters"/>
-  <img src="https://img.shields.io/badge/tests-32%20passed-5EA896?style=flat-square&labelColor=141615" alt="32 tests passed"/>
+  <img src="https://img.shields.io/badge/tests-40%20passed-5EA896?style=flat-square&labelColor=141615" alt="40 tests passed"/>
 </p>
 
 > **Research disclaimer:** This is a beat-level machine learning research project built on pre-annotated PhysioNet recordings. It is **not** a medical device and cannot diagnose patients or replace a cardiologist.
@@ -86,15 +87,17 @@ Classic splits accidentally put record `201` in train and record `202` in test e
 | **Wave 3.2 Cross-DB TCN** (raw argmax, 17,150 total params) | **External INCART (32 unseen pts)** | 94.1% | 0.565 | 0.708 | 0.785 | 85.9% / 22.0% | 92.0% / 87.8% |
 | **Wave 4.1 Mean Ensemble** (CNN 3.1 + TCN 3.2 raw, +0 params) | MIT-BIH `DS2_strict` (21 pts) | **94.4%** | 0.562 | 0.563 | **0.716** | 30.0% / 44.1% | 97.3% / 86.0% |
 | **Wave 4.1 Mean Ensemble** (CNN 3.1 + TCN 3.2 raw, +0 params) | **External INCART (32 unseen pts)** | 95.6% | 0.622 | **0.754** | 0.823 | **86.1%** / 40.8% | 90.2% / 92.8% |
-| **Wave 4.2 Fusion Synth CNN** (same-rec N/V, seed 42, 9,466p) | MIT-BIH `DS2_strict` (21 pts) | 93.9% | **0.613** | **0.624** | 0.700 | 26.1% / **50.1%** | 97.2% / **90.0%** |
-| **Wave 4.2 Fusion Synth CNN** (same-rec N/V, seed 42, 9,466p) | **External INCART (32 unseen pts)** | 95.5% | 0.644 | 0.742 | 0.823 | 83.3% / **53.5%** | **92.2%** / 93.4% |
-| **Wave 4.3 Streaming CNN** (50 ms post-R, no post-RR, 9,454p) | MIT-BIH `DS2_strict` (21 pts) | 93.6% | 0.530 | 0.529 | 0.670 | 11.9% / 28.4% | 95.8% / 87.9% |
-| **Wave 4.3 Streaming CNN** (50 ms post-R, no post-RR, 9,454p) | **External INCART (32 unseen pts)** | **97.0%** | **0.645** | 0.741 | **0.870** | 77.9% / 43.0% | 89.0% / **94.9%** |
+| **Wave 4.2 Fusion Synth CNN** (3-seed mean ± SD, 9,466p) | MIT-BIH `DS2_strict` (21 pts) | 91.2 ± 3.1% | **0.591 ± 0.024** | — | 0.629 ± 0.076 | `F` Se: **31.2 ± 2.7%** | (seed 42: 0.613 MF1) |
+| **Wave 4.2 Fusion Synth CNN** (3-seed mean ± SD, 9,466p) | **External INCART (32 unseen pts)** | 93.8 ± 3.6% | 0.614 ± 0.042 | — | 0.786 ± 0.087 | `F` Se: **25.9 ± 12.2%** | (seed 42: 0.644 MF1) |
+| **Wave 4.3 Causal Streaming CNN** (raw `sosfilt`, 50 ms post-R, no `post_rr`, 9,454p) | MIT-BIH `DS2_strict` (21 pts) | 93.8% | **0.583** | 0.559 | 0.678 | 14.0% / 25.0% | 94.7% / **89.9%** |
+| **Wave 4.3 Causal Streaming CNN** (raw `sosfilt`, 50 ms post-R, no `post_rr`, 9,454p) | **External INCART (32 unseen pts)** | **96.4%** | 0.614 | 0.697 | **0.849** | 69.7% / 29.6% | 89.3% / **94.0%** |
 
-### Wave 4 blind external validation on European ST-T Database (`EDB`: 90 records, 79 unseen subjects, 790,482 beats)
+### Exploratory external evaluation on European ST-T Database (`EDB`: 90 records, 79 unseen subjects, 790,482 beats)
+
+> **Protocol note (preserving EDB independence):** No model weights, hyperparameters, or thresholds were trained or tuned on EDB. Because EDB has now been inspected across these Wave 3/4 architectures, we label it an **exploratory external evaluation** rather than a permanently untouched final test set, and commit not to perform iterative architecture selection on EDB.
 
 <p align="center">
-  <img src="docs/figures/wave4_cross_hospital_dither.png" alt="Wave 4 cross-hospital generalization across MIT-BIH DS2_strict, INCART, and blind EDB in Bayer 8x8 dither" width="100%"/>
+  <img src="docs/figures/wave4_cross_hospital_dither.png" alt="Wave 4 cross-hospital generalization across MIT-BIH DS2_strict, INCART, and exploratory EDB in Bayer 8x8 dither" width="100%"/>
 </p>
 
 | Model (all raw argmax, zero EDB tuning) | Accuracy | Macro F1 (95% patient CI) | MCC (95% patient CI) | `S` Se / +P | `V` Se / +P | `F` Se / +P |
@@ -102,13 +105,25 @@ Classic splits accidentally put record `201` in train and record `202` in test e
 | **Wave 3.1 Cross-DB CNN** (`9,466` params) | 98.95% | 0.491 `[0.426, 0.539]` | 0.586 `[0.439, 0.710]` | **47.2%** / 22.7% | 96.6% / 50.1% | 0.6% / 0.1% |
 | **Wave 3.2 Cross-DB TCN** (`17,150` params) | 98.22% | 0.418 `[0.366, 0.465]` | 0.484 `[0.353, 0.599]` | 40.5% / 6.0% | **97.8%** / 41.0% | 0.0% / 0.0% |
 | **Wave 4.1 Mean Ensemble** (0.5/0.5, +0 params) | **99.11%** | 0.487 `[0.427, 0.534]` | **0.618** `[0.463, 0.726]` | 43.7% / 22.5% | 97.1% / 49.0% | 0.3% / 0.4% |
-| **Wave 4.2 Fusion Synth CNN** (same-rec N/V) | 98.71% | **0.513** `[0.445, 0.566]` | 0.549 `[0.402, 0.667]` | 45.3% / **31.5%** | 97.6% / **50.8%** | **12.1%** / 1.0% |
-| **Wave 4.3 Streaming CNN** (50 ms, no post-RR) | 97.48% | 0.374 `[0.322, 0.433]` | 0.408 `[0.284, 0.535]` | 40.0% / 5.8% | 92.2% / 25.4% | 0.6% / **2.6%** |
+| **Wave 4.2 Fusion Synth CNN** (seed 42, same-rec N/V) | 98.71% | **0.513** `[0.445, 0.566]` | 0.549 `[0.402, 0.667]` | 45.3% / **31.5%** | 97.6% / **50.8%** | **12.1%** / 1.0% |
+| **Wave 4.3 Causal Streaming CNN** (raw `sosfilt`, 50 ms, no `post_rr`) | 97.39% | 0.368 `[0.317, 0.426]` | 0.400 `[0.278, 0.529]` | 41.1% / 6.1% | 91.1% / 23.9% | 0.2% / 0.9% |
 
-### Empirical findings from Wave 4
-- **Mean Ensemble (4.1) is the cross-hospital MCC champion (+0 params):** Averaging `CNN 3.1` and `TCN 3.2` probabilities (raw argmax) beat both individual models on `DS2_strict` (`MCC 0.716`), `INCART` (`Acc 95.6%`, `MCC 0.823`), and blind `EDB` (`Acc 99.11%`, `MCC 0.618`). Crucially, blind EDB exposed `TCN 3.2`'s rhythm-distribution overfitting (`S +P` collapsed to `6.0%`, `MCC 0.484`), and the Mean Ensemble completely rescued it (`+0.134` MCC on EDB).
-- **Same-record `N`/`V` Fusion synthesis (4.2) unlocks `F` recall and leads Macro F1 everywhere:** Blending same-patient `N` and `V` beats during training lifted `DS2_strict` `F` Se from `0% -> 28.7%-34.1%` across 3 seeds (`42/43/44`), raised `DS2_strict` Macro F1 to `0.613` (`S +P 50.1%`), and achieved the highest blind EDB Macro F1 (`0.513`) and `S`/`V` +P (`31.5% / 50.8%`). Honest caveat: 3-seed runs showed validation early-stopping variance (seed 43 had extra `F` FPs, `87.9%` DS2 acc; seed 44 hit `0.848` INCART MCC).
-- **Strict 50 ms online-causal Streaming (4.3, `0.166 ms/beat`, zero `post_rr`) shines on clean leads, struggles on ischemic ST-T:** Removing `post_rr` and truncating to `50 ms` post-R achieved our highest-ever `INCART` score (`97.0%` acc, `0.870` MCC), but dropped to `0.408` MCC (`S +P 5.8%`) on ischemic `EDB` (`MLIII`/`V4` leads, `0.14%` `S` prevalence), quantifying exactly when post-beat timing and T-wave morphology still matter.
+### Paired patient-level bootstrap difference CIs (1,000 paired subject resamples)
+
+| Comparison (`B - A`) | Dataset (subjects) | `ΔMCC` (95% paired CI, `P(B>A)`) | `ΔMacro F1` (95% paired CI, `P(B>A)`) |
+| :--- | :--- | :--- | :--- |
+| **Ensemble 4.1 - CNN 3.1** | `DS2_strict` (21) | `+0.008 [-0.017, +0.038]` (`0.74`) | `+0.001 [-0.015, +0.029]` (`0.57`) |
+| **Ensemble 4.1 - CNN 3.1** | `INCART` (32) | **`+0.044 [+0.001, +0.082]`** (`0.98`, excludes 0) | `+0.001 [-0.018, +0.020]` (`0.60`) |
+| **Ensemble 4.1 - TCN 3.2** | `INCART` (32) | `+0.039 [-0.025, +0.101]` (`0.85`) | **`+0.057 [+0.012, +0.078]`** (`1.00`, excludes 0) |
+| **Ensemble 4.1 - TCN 3.2** | `EDB` (79) | **`+0.134 [+0.078, +0.189]`** (`1.00`, excludes 0) | **`+0.069 [+0.046, +0.092]`** (`1.00`, excludes 0) |
+| **TCN 3.2 - CNN 3.1** | `EDB` (79) | **`-0.102 [-0.183, -0.020]`** (`0.01`, regresses) | **`-0.073 [-0.106, -0.037]`** (`0.00`, regresses) |
+| **Fusion 4.2 - CNN 3.1** | `DS2_strict` (21) | `-0.008 [-0.045, +0.037]` (`0.36`) | `+0.052 [-0.002, +0.099]` (`0.96`) |
+| **Fusion 4.2 - CNN 3.1** | `EDB` (79) | `-0.037 [-0.080, +0.015]` (`0.07`) | **`+0.022 [+0.005, +0.039]`** (`1.00`, excludes 0) |
+
+### Empirical findings from Wave 4 & methodological validation
+- **Mean Ensemble (4.1) has statistically verified paired gains on external hospitals (+0 params):** On `INCART`, `Ensemble - CNN 3.1` achieves `ΔMCC = +0.044 [+0.001, +0.082]`, and on `EDB`, `Ensemble - TCN 3.2` achieves `ΔMCC = +0.134 [+0.078, +0.189]` (rescuing `TCN 3.2`'s statistically significant EDB regression of `-0.102 [-0.183, -0.020]`). On 21-subject `DS2_strict`, the `+0.008` MCC edge lies within patient sampling variation.
+- **Same-record `N`/`V` Fusion synthesis (4.2) validated against real `F` morphology & oversampling control:** Across 3 seeds (`42/43/44`), same-record `N`/`V` blending yields `DS2_strict` Macro F1 `0.591 ± 0.024` and `F` Se `31.2% ± 2.7%`, whereas a matched `+2,000` **simple `F` oversampling + Gaussian/shift jitter control** overfit validation (`val_f1 0.681`) and collapsed to **`0.0%` `F` Se** (`0.556` Macro F1) on unseen `DS2_strict` patients (`Syn - Ctrl ΔMF1 = +0.057 [-0.001, +0.102]`). Morphology audit (`scripts/validate_fusion_morphology.py`) confirms synthetic `F` sits squarely between `N` and `V` (`template_corr` mean `0.713` vs real `F` `0.720`, real `N` `0.923`, real `V` `0.358`; median real-`F` to nearest-synthetic-`F` cosine `0.937`).
+- **End-to-end strictly causal Streaming (4.3, `sosfilt` on raw WFDB, 50 ms post-R, zero `post_rr`):** Replacing zero-phase `sosfiltfilt` with strictly one-pass causal `sosfilt` directly on raw WFDB recordings (verified bitwise causal by unit test; using WFDB R-peak timestamps `t_R` as the trigger so live delay equals `QRS_detector_delay + 50 ms + 1.0 ms` CPU) hits `96.4%` acc / `0.849` MCC on `INCART` and `0.583` Macro F1 / `0.678` MCC on `DS2_strict`, while dropping to `0.400` MCC (`S +P 6.1%`) on ischemic `EDB`.
 
 ### Empirical findings from Wave 3.1 and Wave 3.2
 
@@ -158,18 +173,25 @@ pip install -e ".[dev]"
 Run the full pipeline end to end:
 
 ```bash
-# 1. Download MIT-BIH, audit, filter, extract 6 RR features, and cache splits
+# 1. Download MIT-BIH, audit, filter, extract causal RR + template features, and cache splits
 python scripts/prepare_data.py --config configs/default.yaml
 
-# 2. Train the 9,336-param RR-aware 1D CNN on CPU (~4 min)
+# 2. Train Wave 3.1 (9,466-param template-residual 1D CNN) and evaluate on DS2_strict
 python scripts/train.py --config configs/default.yaml
-
-# 3. Evaluate once on DS2_strict (with validation threshold tuning, EC57, leave-out-232/213, 1,000-resample CIs)
 python scripts/evaluate.py --config configs/default.yaml --n-bootstrap 1000
 
-# 4. Optional Wave 2: prepare SVDB + INCART (360 Hz) and run cross-database evaluation
+# 3. Cross-database (SVDB + INCART), Wave 3.2 Causal TCN, and Wave 4.1 Mean Ensemble
 python scripts/prepare_external_dbs.py
 python scripts/train_cross_db.py
+python scripts/train_wave3_sequence.py
+python scripts/evaluate_ensemble.py
+
+# 4. Wave 4.2-4.4: Fusion synthesis + control, end-to-end causal sosfilt streaming, EDB & paired CIs
+python scripts/train_wave4_fusion.py
+python scripts/validate_fusion_morphology.py
+python scripts/train_wave4_streaming.py
+python scripts/evaluate_edb.py
+python scripts/evaluate_paired_cis.py
 
 # 5. Launch the mobile-ready interactive dashboard
 streamlit run app.py
@@ -178,7 +200,7 @@ streamlit run app.py
 Run tests and smoke check:
 
 ```bash
-pytest -v                       # 20 unit tests (splits, AAMI, filtering, causal RR, model, metrics)
+pytest -v                       # 40 unit tests (splits, AAMI, causal sosfilt/RR/template/TCN, fusion, paired bootstrap)
 python scripts/smoke_test.py    # End-to-end load -> train -> checkpoint -> predict check
 ```
 
@@ -188,16 +210,17 @@ python scripts/smoke_test.py    # End-to-end load -> train -> checkpoint -> pred
 
 ```text
 ecg-heartbeat-classifier/
+├── .github/workflows/ci.yml   # GitHub Actions CI running pytest + import checks on every push/PR
 ├── app.py                     # Mobile-friendly dark Streamlit dashboard + Bayer dither hero
-├── configs/default.yaml       # Single source of truth for splits, filter, RR features, and training
+├── configs/default.yaml       # Single source of truth for splits, filter, RR/template features, and training
 ├── src/ecg_classifier/
-│   ├── data/                  # WFDB download, MLII selection, causal RR features, SVDB/INCART loaders
-│   ├── models/cnn1d.py        # 9,336-parameter PyTorch 1D CNN (morphology + 6 RR scalars)
+│   ├── data/                  # WFDB download, causal sosfilt streaming, RR/template features, fusion synthesis, SVDB/INCART/EDB loaders
+│   ├── models/                # 9,466-param ECGCNN1D + 7,684-param CausalBeatTCN + Mean Ensemble
 │   ├── training/              # Training loop, sqrt-inverse & focal losses, early stopping, checkpoints
-│   ├── evaluation/            # EC57 Se/+P, leave-out-232/213, val threshold tuning, patient bootstrap CIs
+│   ├── evaluation/            # EC57 gross/record-avg Se/+P, leave-out-232/213, patient & paired bootstrap CIs
 │   └── inference/             # Single-beat CPU predictor + 1D Grad-CAM attribution
-├── scripts/                   # prepare_data, ablate, ablate_v2, train, evaluate, prepare_external_dbs, train_cross_db, smoke_test
-├── tests/                     # 20 automated pytest checks
+├── scripts/                   # prepare_data, train, evaluate, train_cross_db, train_wave3_sequence, evaluate_ensemble, train_wave4_fusion, validate_fusion_morphology, train_wave4_streaming, evaluate_edb, evaluate_paired_cis, smoke_test
+├── tests/                     # 40 automated pytest checks
 ├── RESEARCH.md                # Full biomedical & ML literature review
 └── IMPLEMENTATION_PLAN.md     # Engineering spec and data contracts
 ```

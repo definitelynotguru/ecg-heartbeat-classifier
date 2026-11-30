@@ -707,9 +707,10 @@ def main() -> None:
         if edb_path.exists():
             edb = json.loads(edb_path.read_text(encoding="utf-8"))
             st.subheader(
-                f"Wave 4 Blind External EDB Validation "
+                f"Wave 4 Exploratory External EDB Validation "
                 f"({edb['num_records']} records, {edb['num_subjects']} subjects, {edb['num_beats']:,} beats)"
             )
+            st.caption("Zero training or threshold tuning was performed on EDB; treated as exploratory external evaluation and excluded from architecture selection.")
             edb_rows = []
             for label, key in (
                 ("CNN 3.1 (raw, 9.5k params)", "cnn_3_1_raw"),

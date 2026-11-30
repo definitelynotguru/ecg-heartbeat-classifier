@@ -26,6 +26,7 @@ def build_html(ens: dict, fus: dict, strm: dict, edb: dict) -> str:
     inc_str = strm["incart"]["overall"]
 
     edb_m = edb["models"]
+    edb_str_overall = strm["edb_exploratory"]["overall"] if strm.get("edb_exploratory") else edb_m["streaming_4_3_raw"]["overall"]
 
     data_js = json.dumps(
         {
@@ -34,28 +35,28 @@ def build_html(ens: dict, fus: dict, strm: dict, edb: dict) -> str:
                 {"name": "TCN 3.2", "sub": "17.2k · RF31", "color": [155, 162, 168]},
                 {"name": "Ensemble 4.1", "sub": "0.5/0.5 · +0p", "color": [126, 179, 146]},
                 {"name": "Fusion 4.2", "sub": "N/V synth", "color": [212, 168, 92]},
-                {"name": "Stream 4.3", "sub": "50ms · 0.17ms", "color": [126, 164, 196]},
+                {"name": "Stream 4.3", "sub": "sosfilt · 50ms", "color": [126, 164, 196]},
             ],
             "mcc": {
                 "DS2_strict (21 pts · 48k)": [ds2_cnn["mcc"], ds2_tcn["mcc"], ds2_ens["mcc"], ds2_fus["mcc"], ds2_str["mcc"]],
                 "INCART (32 pts · 176k)": [inc_cnn["mcc"], inc_tcn["mcc"], inc_ens["mcc"], inc_fus["mcc"], inc_str["mcc"]],
-                "Blind EDB (79 pts · 790k)": [
+                "Exploratory EDB (79 pts · 790k)": [
                     edb_m["cnn_3_1_raw"]["overall"]["mcc"],
                     edb_m["tcn_3_2_raw"]["overall"]["mcc"],
                     edb_m["mean_ensemble_raw"]["overall"]["mcc"],
                     edb_m["fusion_4_2_raw"]["overall"]["mcc"],
-                    edb_m["streaming_4_3_raw"]["overall"]["mcc"],
+                    edb_str_overall["mcc"],
                 ],
             },
             "mf1": {
                 "DS2_strict (21 pts · 48k)": [ds2_cnn["macro_f1"], ds2_tcn["macro_f1"], ds2_ens["macro_f1"], ds2_fus["macro_f1"], ds2_str["macro_f1"]],
                 "INCART (32 pts · 176k)": [inc_cnn["macro_f1"], inc_tcn["macro_f1"], inc_ens["macro_f1"], inc_fus["macro_f1"], inc_str["macro_f1"]],
-                "Blind EDB (79 pts · 790k)": [
+                "Exploratory EDB (79 pts · 790k)": [
                     edb_m["cnn_3_1_raw"]["overall"]["macro_f1"],
                     edb_m["tcn_3_2_raw"]["overall"]["macro_f1"],
                     edb_m["mean_ensemble_raw"]["overall"]["macro_f1"],
                     edb_m["fusion_4_2_raw"]["overall"]["macro_f1"],
-                    edb_m["streaming_4_3_raw"]["overall"]["macro_f1"],
+                    edb_str_overall["macro_f1"],
                 ],
             },
             "fusion_f_se": [
@@ -228,7 +229,7 @@ document.fonts.ready.then(() => {{
   const callouts = [
     ['MEAN ENSEMBLE 4.1', 'Best MCC on DS2 (0.716) & Blind EDB (0.618).', 'Rescues TCN EDB collapse (+0.134 MCC, +0 params).', '#7EB392'],
     ['FUSION SYNTH 4.2', 'Best Macro F1 across DS2 (0.613) & Blind EDB (0.513).', `Lifts F Se: ${{DATA.fusion_f_se[0]}}% -> ${{DATA.fusion_f_se[1]}}% (DS2) & ${{DATA.fusion_f_se[3]}}% (EDB).`, '#D4A85C'],
-    ['STREAMING 4.3 (50ms)', '0.166ms/beat, zero post-RR: 0.870 MCC on INCART.', 'Tradeoff: drops to 0.408 MCC on ischemic EDB.', '#7EA4C4']
+    ['STREAMING 4.3 (sosfilt)', 'End-to-end causal 50ms, no post-RR: 0.849 MCC on INCART.', 'Tradeoff: drops to 0.400 MCC on ischemic EDB.', '#7EA4C4']
   ];
   callouts.forEach((c, idx) => {{
     const cx = 62 + idx * 398;
