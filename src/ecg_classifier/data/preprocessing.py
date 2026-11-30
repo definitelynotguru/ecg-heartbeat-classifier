@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.signal import butter, sosfiltfilt
+from scipy.signal import butter, sosfilt, sosfilt_zi, sosfiltfilt
 
 
 def bandpass_filter(
@@ -24,6 +24,34 @@ def bandpass_filter(
         )
     sos = butter(order, [lowcut_hz / nyquist, highcut_hz / nyquist], btype="bandpass", output="sos")
     filtered = sosfiltfilt(sos, arr)
+    return filtered.astype(np.float32)
+
+
+def causal_bandpass_filter(
+    signal: np.ndarray,
+    fs: int = 360,
+    lowcut_hz: float = 0.5,
+    highcut_hz: float = 40.0,
+    order: int = 4,
+) -> np.ndarray:
+    """Apply a strictly causal one-pass IIR Butterworth bandpass filter (sosfilt) to a 1D ECG signal.
+
+    Output sample y[t] depends exclusively on input samples x[0..t] (zero future-sample lookahead).
+    Initial state zi is scaled by x[0] to suppress startup step transients without reading x[1:].
+    """
+    arr = np.asarray(signal, dtype=np.float64)
+    if arr.ndim != 1:
+        raise ValueError(f"Expected 1D signal, got shape {arr.shape}")
+    if arr.shape[0] == 0:
+        return np.empty((0,), dtype=np.float32)
+    nyquist = 0.5 * fs
+    if not (0.0 < lowcut_hz < highcut_hz < nyquist):
+        raise ValueError(
+            f"Invalid bandpass bounds ({lowcut_hz}, {highcut_hz}) for fs={fs} Hz (Nyquist={nyquist} Hz)."
+        )
+    sos = butter(order, [lowcut_hz / nyquist, highcut_hz / nyquist], btype="bandpass", output="sos")
+    zi = sosfilt_zi(sos) * arr[0]
+    filtered, _ = sosfilt(sos, arr, zi=zi)
     return filtered.astype(np.float32)
 
 
