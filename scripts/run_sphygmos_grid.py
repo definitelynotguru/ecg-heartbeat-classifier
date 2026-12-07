@@ -31,8 +31,9 @@ OUT_ROOT = ROOT / "artifacts" / "sphygmos"
 
 
 def run_name(cfg: dict[str, Any]) -> str:
+    contract = cfg.get("contract", "offline")
     return (
-        f"{cfg['variant']}__aug-{cfg['aug']}__fus{cfg['fusion']}__{cfg['loss']}"
+        f"{cfg['variant']}__{contract}__aug-{cfg['aug']}__fus{cfg['fusion']}__{cfg['loss']}"
         f"__ls{cfg['label_smoothing']}__ep{cfg['epochs']}__s{cfg['seed']}"
     )
 
@@ -54,6 +55,7 @@ def launch(cfg: dict[str, Any], eval_edb: int) -> subprocess.Popen | None:
         "--epochs", str(cfg["epochs"]),
         "--seed", str(cfg["seed"]),
         "--eval-edb", str(eval_edb),
+        "--contract", str(cfg.get("contract", "offline")),
         "--outdir", str(outdir),
     ]
     log_path = outdir / "train.log"
@@ -182,7 +184,32 @@ def main() -> None:
     logger.info("=== PHASE 3: final seeds (%d runs) ===", len(p3_configs))
     run_phase(p3_configs, parallel=args.parallel, eval_edb=1)
 
-    leaderboard: dict[str, Any] = {"phase1": {}, "phase2": {}, "phase3": {}, "winner_config": best_cfg}
+    # ---------------- Phase 4: strict-causal streaming contract campaign ----------------
+    # Same architecture family, deployment contract: 108-sample causal windows + 7 aux.
+    # Protocol transfers the offline phase-2 winner config (documented assumption);
+    # architecture is re-screened because the input contract changes drastically.
+    stream_base = dict(best_cfg, contract="streaming", epochs=50, seed=42)
+    p4_screen = [dict(stream_base, variant=v) for v in ["canonical", "widek5", "deepnarrow"]]
+    logger.info("=== PHASE 4a: streaming architecture screen (%d runs) ===", len(p4_screen))
+    run_phase(p4_screen, parallel=args.parallel, eval_edb=0)
+
+    p4_scored: dict[str, dict[str, Any]] = {}
+    for c in p4_screen:
+        r = load_result(c)
+        if r is not None:
+            p4_scored[c["variant"]] = r
+    if p4_scored:
+        swinner = max(p4_scored, key=lambda v: score(p4_scored[v]))
+        logger.info("Phase 4a streaming winner: %s", swinner)
+        p4_final = [dict(stream_base, variant=swinner, epochs=70, seed=sd) for sd in (42, 43, 44)]
+        logger.info("=== PHASE 4b: streaming final seeds (%d runs) ===", len(p4_final))
+        run_phase(p4_final, parallel=args.parallel, eval_edb=1)
+    else:
+        swinner = None
+        p4_final = []
+        logger.error("phase 4a produced no results; skipping 4b")
+
+    leaderboard: dict[str, Any] = {"phase1": {}, "phase2": {}, "phase3": {}, "phase4": {}, "winner_config": best_cfg, "streaming_winner": swinner}
     for c in p1_configs:
         r = load_result(c)
         if r:
@@ -195,6 +222,10 @@ def main() -> None:
         r = load_result(c)
         if r:
             leaderboard["phase3"][run_name(c)] = _summary_row(r)
+    for c in p4_screen + p4_final:
+        r = load_result(c)
+        if r:
+            leaderboard["phase4"][run_name(c)] = _summary_row(r)
 
     leaderboard["total_hours"] = round((time.time() - t0) / 3600.0, 3)
     out = OUT_ROOT / "leaderboard.json"

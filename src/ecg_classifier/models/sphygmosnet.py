@@ -73,9 +73,9 @@ class SphygmosConfig:
     stem_channels: int = 64
     stem_kernel: int = 13
     stage_widths: tuple[int, ...] = (64, 96, 128, 160)
-    stage_depths: tuple[int, ...] = (2, 2, 3, 2)
-    stage_dilations: tuple[tuple[int, ...], ...] = ((1, 2), (1, 2), (1, 2, 4), (1, 2))
-    block_kernel: int = 5
+    stage_depths: tuple[int, ...] = (2, 3, 3, 2)
+    stage_dilations: tuple[tuple[int, ...], ...] = ((1, 2), (1, 2, 4), (1, 2, 4), (1, 2))
+    block_kernel: int = 3
     se_reduction: int = 8
     head_hidden: int = 192
     dropout: float = 0.25
@@ -107,11 +107,11 @@ class SphygmosConfig:
             stem_channels=int(d.get("stem_channels", 64)),
             stem_kernel=int(d.get("stem_kernel", 13)),
             stage_widths=tuple(int(w) for w in d.get("stage_widths", (64, 96, 128, 160))),
-            stage_depths=tuple(int(x) for x in d.get("stage_depths", (2, 2, 3, 2))),
+            stage_depths=tuple(int(x) for x in d.get("stage_depths", (2, 3, 3, 2))),
             stage_dilations=tuple(
-                tuple(int(v) for v in dd) for dd in d.get("stage_dilations", ((1, 2), (1, 2), (1, 2, 4), (1, 2)))
+                tuple(int(v) for v in dd) for dd in d.get("stage_dilations", ((1, 2), (1, 2, 4), (1, 2, 4), (1, 2)))
             ),
-            block_kernel=int(d.get("block_kernel", 5)),
+            block_kernel=int(d.get("block_kernel", 3)),
             se_reduction=int(d.get("se_reduction", 8)),
             head_hidden=int(d.get("head_hidden", 192)),
             dropout=float(d.get("dropout", 0.25)),

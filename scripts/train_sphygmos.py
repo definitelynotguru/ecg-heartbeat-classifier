@@ -31,6 +31,7 @@ from ecg_classifier.evaluation.alarm_metrics import compute_alarm_rates
 from ecg_classifier.evaluation.evaluate import _ec57_summary, compute_ec57_record_average
 from ecg_classifier.evaluation.metrics import compute_classification_metrics
 from ecg_classifier.evaluation.thresholds import tune_class_multipliers_patient_cv
+from ecg_classifier.data.streaming import build_streaming_partition
 from ecg_classifier.models.cnn1d import ECGCNN1D
 from ecg_classifier.models.sphygmosnet import SphygmosConfig, SphygmosNet
 from ecg_classifier.training.augment import augment_batch
@@ -76,16 +77,23 @@ VARIANTS: dict[str, dict[str, Any]] = {
 }
 
 
-def build_model(variant: str) -> torch.nn.Module:
+def build_model(variant: str, num_aux: int = 9) -> torch.nn.Module:
     spec = VARIANTS[variant]
     if spec["kind"] == "sphygmos":
-        return SphygmosNet(spec["cfg"])
+        base = spec["cfg"]
+        if num_aux != base.num_aux:
+            from dataclasses import replace as dc_replace
+
+            cfg = dc_replace(base, num_aux=num_aux)
+        else:
+            cfg = base
+        return SphygmosNet(cfg)
     return ECGCNN1D(
         num_classes=4,
         channels=(16, 32, 64),
         kernel_sizes=(7, 5, 3),
         dropout=0.3,
-        num_rr_features=9,
+        num_rr_features=num_aux,
         in_channels=2,
     )
 
@@ -176,6 +184,8 @@ def main() -> None:
     ap.add_argument("--outdir", required=True)
     ap.add_argument("--eval-edb", type=int, default=0)
     ap.add_argument("--amp", type=int, default=1)
+    ap.add_argument("--contract", default="offline", choices=["offline", "streaming"],
+                    help="offline: 256-sample windows + 9 aux; streaming: strict causal 108-sample + 7 aux")
     ap.add_argument("--max-train-beats", type=int, default=0, help="debug: cap train beats (0=all)")
     ap.add_argument("--max-eval-beats", type=int, default=0, help="debug: cap eval beats per cohort (0=all)")
     args = ap.parse_args()
@@ -202,6 +212,16 @@ def main() -> None:
         train_part = synthesize_same_record_fusion(base_train, target_count=2000, seed=args.seed)
     else:
         train_part = base_train
+
+    num_aux = 9
+    if args.contract == "streaming":
+        train_part = build_streaming_partition(train_part)
+        mitdb_parts = dict(mitdb_parts)
+        mitdb_parts["val"] = build_streaming_partition(mitdb_parts["val"])
+        mitdb_parts["test"] = build_streaming_partition(mitdb_parts["test"])
+        incart_part = build_streaming_partition(incart_part)
+        num_aux = 7
+        logger.info("streaming contract: 108-sample causal windows, 7 aux features")
     logger.info("train beats=%d (fusion=%d) in %.1fs", len(train_part.y), args.fusion, time.perf_counter() - t_data0)
 
     xtr, auxtr, ytr = load_arrays(train_part)
@@ -217,7 +237,7 @@ def main() -> None:
     xva_t = torch.from_numpy(xva).to(device)
     auxva_t = torch.from_numpy(auxva).to(device)
 
-    model = build_model(args.variant).to(device)
+    model = build_model(args.variant, num_aux=num_aux).to(device)
     nparams = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info("trainable parameters: %s", f"{nparams:,}")
 
@@ -356,7 +376,10 @@ def main() -> None:
     if args.eval_edb:
         edb_path = Path("data/processed/edb.npz")
         if edb_path.exists():
-            cohorts.append(("edb", load_partition(edb_path)))
+            edb_part = load_partition(edb_path)
+            if args.contract == "streaming":
+                edb_part = build_streaming_partition(edb_part)
+            cohorts.append(("edb", edb_part))
         else:
             logger.warning("edb.npz missing, skipping EDB eval")
 
