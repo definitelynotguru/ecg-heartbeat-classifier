@@ -93,7 +93,7 @@ class TapeWriter:
         self.ops.append(f"op se fc1w={n1w} fc1b={n1b} fc2w={n2w} fc2b={n2b}")
 
 
-def export_model(model: SphygmosNet, out_prefix: Path) -> None:
+def export_model(model: SphygmosNet, out_prefix: Path, input_length: int = 256) -> None:
     model.eval()
     tw = TapeWriter()
 
@@ -151,7 +151,7 @@ def export_model(model: SphygmosNet, out_prefix: Path) -> None:
 
     lines: list[str] = ["# sphygmos weights v1"]
     lines.append(
-        f"input: in_channels={model.config.in_channels} length=256 num_aux={model.config.num_aux} num_classes={model.config.num_classes}"
+        f"input: in_channels={model.config.in_channels} length={input_length} num_aux={model.config.num_aux} num_classes={model.config.num_classes}"
     )
     lines.append(f"tensors: {len(tw.order)}")
     for name in tw.order:
@@ -170,6 +170,7 @@ def main() -> None:
     ap.add_argument("--checkpoint", default="", help="path to trained .pt checkpoint (empty = random init, for validation)")
     ap.add_argument("--out", required=True, help="output prefix (writes .bin/.txt)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--input-length", type=int, default=256)
     args = ap.parse_args()
 
     if args.checkpoint:
@@ -191,7 +192,7 @@ def main() -> None:
                 m.running_var.uniform_(0.5, 1.5)
         print("random-init model (validation mode)")
 
-    export_model(model, Path(args.out))
+    export_model(model, Path(args.out), input_length=args.input_length)
 
 
 if __name__ == "__main__":

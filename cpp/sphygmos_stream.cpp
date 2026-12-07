@@ -1,0 +1,185 @@
+// sphygmos-stream: end-to-end strictly causal ECG streaming classification, dependency-free C++.
+//
+// Pipeline (zero future samples read after each decision):
+//   WFDB record -> select lead -> causal linear resample (if fs != 360) -> causal 0.5-40 Hz sosfilt
+//   -> causal online QRS detection (warm-up suppressed, prefix-invariant)
+//   -> per detected beat: 108-sample window [r-90, r+18) -> z-score -> causal RR features (4)
+//   -> causal 32-beat template residual + scalars (3) -> SphygmosNet inference (C++ runtime)
+//
+// Usage:
+//   sphygmos-stream --weights <prefix> --record <wfdb_base_path> [--out beats.csv]
+//                   [--ref-peaks peaks.txt] [--max-beats N] [--quiet]
+//
+// Output CSV columns: beat_idx,r_peak,detect_sample,decision_sample,pred_idx,pN,pS,pV,pF,infer_ms
+// --ref-peaks: text file with one reference peak sample per line (original fs if record fs != 360:
+//   reference peaks are rescaled inside). Prints EC57 matching summary to stderr.
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "dsp.hpp"
+#include "features.hpp"
+#include "generated_sos.hpp"
+#include "qrs.hpp"
+#include "sphygmos_runtime.hpp"
+#include "wfdb.hpp"
+
+static std::vector<int64_t> read_peaks_file(const std::string& path) {
+    std::ifstream f(path);
+    std::vector<int64_t> out;
+    int64_t v;
+    while (f >> v) out.push_back(v);
+    return out;
+}
+
+int main(int argc, char** argv) {
+    std::string weights, record, out_path, ref_path;
+    int max_beats = 0;
+    bool quiet = false;
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        auto next = [&](const char* n) -> std::string {
+            if (i + 1 >= argc) { std::cerr << "missing value for " << n << "\n"; exit(2); }
+            return argv[++i];
+        };
+        if (a == "--weights") weights = next("--weights");
+        else if (a == "--record") record = next("--record");
+        else if (a == "--out") out_path = next("--out");
+        else if (a == "--ref-peaks") ref_path = next("--ref-peaks");
+        else if (a == "--max-beats") max_beats = std::stoi(next("--max-beats"));
+        else if (a == "--quiet") quiet = true;
+        else { std::cerr << "unknown arg: " << a << "\n"; return 2; }
+    }
+    if (weights.empty() || record.empty()) {
+        std::cerr << "need --weights and --record\n";
+        return 2;
+    }
+
+    try {
+        sphygmos::WfdbRecord rec = sphygmos::read_wfdb_record(record);
+        int ch = sphygmos::select_lead_index(rec);
+        double orig_fs = rec.fs;
+        std::vector<double> sig(rec.channels[ch].begin(), rec.channels[ch].end());
+
+        // causal resample to 360 if needed
+        std::vector<double> sig360 = sphygmos::resample_linear(sig, orig_fs, 360.0);
+        int64_t n_out = static_cast<int64_t>(sig360.size());
+
+        // causal bandpass + QRS detection
+        auto t0 = std::chrono::steady_clock::now();
+        sphygmos::CausalQRSResult qrs = sphygmos::detect_qrs_causal(sig360, 360);
+        std::vector<double> filt = sphygmos::sosfilt_causal(sig360, SOS_BP_05_40_ORDER4, SOS_BP_NSECTIONS);
+        auto t1 = std::chrono::steady_clock::now();
+        double dsp_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+        sphygmos::Runtime rt(weights);
+        if (rt.length() != sphygmos::kStreamWindowLen) {
+            std::cerr << "warning: runtime manifest length=" << rt.length()
+                      << " but streaming window is " << sphygmos::kStreamWindowLen << "\n";
+        }
+
+        // boundary-valid detected peaks (window must fit): features are computed over this sequence
+        std::vector<int64_t> valid_idx;
+        for (size_t i = 0; i < qrs.r_peaks.size(); ++i) {
+            int64_t r = qrs.r_peaks[i];
+            if (r - sphygmos::kStreamPreSamples >= 0 && r + sphygmos::kStreamPostSamples <= n_out) {
+                valid_idx.push_back(static_cast<int64_t>(i));
+            }
+        }
+        std::vector<int64_t> valid_peaks;
+        for (int64_t i : valid_idx) valid_peaks.push_back(qrs.r_peaks[i]);
+        auto rr = sphygmos::strict_causal_rr_features(valid_peaks, 360);
+        sphygmos::CausalTemplateTracker tracker;
+
+        std::ostream* out = &std::cout;
+        std::ofstream fout;
+        if (!out_path.empty()) {
+            fout.open(out_path);
+            out = &fout;
+        }
+        *out << "beat_idx,r_peak,detect_sample,decision_sample,pred_idx,pN,pS,pV,pF,infer_ms\n";
+
+        size_t nbeats = valid_peaks.size();
+        if (max_beats > 0 && static_cast<size_t>(max_beats) < nbeats) nbeats = max_beats;
+        double infer_total_ms = 0.0;
+        size_t infer_count = 0;
+
+        for (size_t i = 0; i < nbeats; ++i) {
+            int64_t r = valid_peaks[i];
+            int64_t start = r - sphygmos::kStreamPreSamples;
+            int64_t end = r + sphygmos::kStreamPostSamples;  // exclusive
+
+            std::vector<float> win(sphygmos::kStreamWindowLen);
+            for (int t = 0; t < sphygmos::kStreamWindowLen; ++t) {
+                win[t] = static_cast<float>(filt[start + t]);
+            }
+            sphygmos::zscore_inplace(win);
+            auto templ = tracker.process(win);
+
+            // assemble input tensor: ch0 z-scored window, ch1 template residual
+            std::vector<float> x(2 * sphygmos::kStreamWindowLen);
+            for (int t = 0; t < sphygmos::kStreamWindowLen; ++t) {
+                x[t] = win[t];
+                x[sphygmos::kStreamWindowLen + t] = templ.residual[t];
+            }
+            std::vector<float> aux = {
+                rr[i][0], rr[i][1], rr[i][2], rr[i][3], templ.corr, templ.qrs_rms, templ.p_rms,
+            };
+
+            auto ti0 = std::chrono::steady_clock::now();
+            std::vector<float> logits = rt.forward(x, aux);
+            auto ti1 = std::chrono::steady_clock::now();
+            double infer_ms = std::chrono::duration<double, std::milli>(ti1 - ti0).count();
+            infer_total_ms += infer_ms;
+            ++infer_count;
+
+            float mx = logits[0];
+            for (float v : logits) mx = std::max(mx, v);
+            double denom = 0.0;
+            double probs[4];
+            for (int c = 0; c < 4; ++c) {
+                probs[c] = std::exp(static_cast<double>(logits[c]) - mx);
+                denom += probs[c];
+            }
+            int pred = 0;
+            double best = 0.0;
+            for (int c = 0; c < 4; ++c) {
+                probs[c] /= denom;
+                if (probs[c] > best) { best = probs[c]; pred = c; }
+            }
+            int64_t orig_i = valid_idx[i];
+            *out << i << "," << r << "," << qrs.detect_samples[orig_i] << "," << qrs.decision_samples[orig_i]
+                 << "," << pred;
+            for (int c = 0; c < 4; ++c) *out << "," << probs[c];
+            *out << "," << infer_ms << "\n";
+        }
+
+        if (!quiet) {
+            std::cerr << "record=" << rec.record_name << " fs=" << orig_fs << " lead=" << rec.signals[ch].name
+                      << " beats_detected=" << qrs.r_peaks.size()
+                      << " dsp_ms=" << dsp_ms
+                      << " mean_infer_ms=" << (infer_count ? infer_total_ms / infer_count : 0.0) << "\n";
+        }
+
+        if (!ref_path.empty()) {
+            std::vector<int64_t> ref = read_peaks_file(ref_path);
+            std::vector<int64_t> ref360 = (orig_fs == 360.0)
+                ? ref
+                : sphygmos::resample_peaks(ref, orig_fs, 360.0, n_out);
+            auto m = sphygmos::match_detected_to_reference(qrs.r_peaks, ref360, 54);
+            double rec_rate = m.tp + m.fn > 0 ? 100.0 * m.tp / (m.tp + m.fn) : 0.0;
+            double prec = m.tp + m.fp > 0 ? 100.0 * m.tp / (m.tp + m.fp) : 0.0;
+            std::cerr << "qrs_ec57 tp=" << m.tp << " fp=" << m.fp << " fn=" << m.fn
+                      << " recall=" << rec_rate << "% precision=" << prec << "%\n";
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << "\n";
+        return 1;
+    }
+    return 0;
+}
