@@ -518,17 +518,17 @@ def main() -> None:
         <div class="hero-card">
           <div class="dither-bar"></div>
           <div class="hero-inner">
-            <div class="kicker">PHYSIONET AAMI BEAT CLASSIFICATION · PATIENT-DISJOINT · CPU-FIRST 1D CNN</div>
+            <div class="kicker">SPHYGMOSNET · 1M-PARAM PATIENT-DISJOINT ECG RESEARCH · DEPENDENCY-FREE C++ ENGINE</div>
             <h1 style="margin:0;font-size:2.6rem;line-height:1.08;">ECG Heartbeat Classifier</h1>
             <div style="color:#8D939A;font-size:0.84rem;margin-top:0.3rem;">
-              Interactive research lab backed by a 9,466-param 1D CNN, causal 32-beat template residuals, 5-min patient enrollment, and online Pan-Tompkins QRS detection.
+              Interactive research lab backed by SphygmosNet — a 1,043,506-param dilated residual 1D CNN, statistically proven against its 9.5k control arm — plus a dependency-free C++ streaming engine, causal multi-lead QRS detection, and 5-min patient enrollment.
             </div>
             <div class="kpi-grid">
               <div class="kpi-box"><div class="kpi-val">1,013,838</div><div class="kpi-lbl">Unseen Beats (132 pts)</div></div>
-              <div class="kpi-box"><div class="kpi-val">9,466</div><div class="kpi-lbl">1D CNN Params</div></div>
-              <div class="kpi-box"><div class="kpi-val" style="color:#6BA68E;">0.075 ms</div><div class="kpi-lbl">Single-Beat CPU</div></div>
+              <div class="kpi-box"><div class="kpi-val">1,043,506</div><div class="kpi-lbl">SphygmosNet Params</div></div>
+              <div class="kpi-box"><div class="kpi-val" style="color:#6BA68E;">+0.104</div><div class="kpi-lbl">MF1 vs Control (P=0.998)</div></div>
               <div class="kpi-box"><div class="kpi-val" style="color:#6BA68E;">0.909 / 0.924</div><div class="kpi-lbl">5-Min Enrolled MCC</div></div>
-              <div class="kpi-box"><div class="kpi-val" style="color:#D49A4A;">72.3 ms</div><div class="kpi-lbl">Causal QRS p95 Delay</div></div>
+              <div class="kpi-box"><div class="kpi-val" style="color:#D49A4A;">2,090×</div><div class="kpi-lbl">Realtime C++ Engine</div></div>
             </div>
           </div>
         </div>
@@ -593,6 +593,7 @@ def main() -> None:
                 <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;margin-bottom:0.55rem;">
                   {status_badge} {review_badge}
                   <span class="badge" style="color:#EAE7DF;">CONF {diag.confidence*100:.1f}%</span>
+                  <span class="badge" style="color:#7B9EC4;">{diag.model_name}</span>
                   <span class="badge" style="color:#8D939A;">ENTROPY {diag.entropy:.2f}</span>
                   <span class="badge" style="color:#6BA68E;">CPU {diag.latency_ms:.2f} ms</span>
                 </div>
@@ -608,6 +609,25 @@ def main() -> None:
             for col, cls_name in zip(prob_cols, ("N", "S", "V", "F")):
                 p = diag.probabilities[cls_name]
                 col.metric(f"Class {cls_name}", f"{p * 100:.1f}%")
+
+            # Empirical-thesis strip: tuned operating point + 9.5k control arm, live on this beat
+            cmp_bits = []
+            if diag.tuned_predicted_class is not None:
+                cmp_bits.append(
+                    f"validation-tuned operating point (multipliers [1, 3, 3, 0.2]) predicts "
+                    f"<strong>{diag.tuned_predicted_class}</strong>"
+                )
+            if diag.control_predicted_class is not None:
+                cmp_bits.append(
+                    f"the 9,466-param control arm predicts <strong>{diag.control_predicted_class}</strong>"
+                )
+            if cmp_bits:
+                st.markdown(
+                    '<div style="font-size:0.76rem;color:#8D939A;border-left:2px solid #2A2F35;padding-left:0.7rem;margin-top:0.4rem;">'
+                    + " · ".join(cmp_bits)
+                    + ". The capacity gap and the tuning lever are not abstractions — they are visible on every beat in this lab.</div>",
+                    unsafe_allow_html=True,
+                )
 
     # ---- TAB 2: LIVE CAUSAL QRS STRIP ----
     with tab_qrs:

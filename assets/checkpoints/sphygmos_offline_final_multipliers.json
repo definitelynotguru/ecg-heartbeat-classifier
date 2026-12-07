@@ -1,0 +1,15 @@
+{
+  "class_multipliers": [
+    1.0,
+    3.0,
+    3.0,
+    0.2
+  ],
+  "source": "canonical offline final seed 42, validation-tuned on 5 held-out validation patients (argmax(probs * mult))",
+  "classes": [
+    "N",
+    "S",
+    "V",
+    "F"
+  ]
+}

@@ -175,6 +175,14 @@ class SphygmosNet(nn.Module):
             nn.Linear(c.head_hidden, c.num_classes),
         )
 
+    @property
+    def in_channels(self) -> int:
+        return int(self.config.in_channels)
+
+    @property
+    def num_rr_features(self) -> int:
+        return int(self.config.num_aux)
+
     def extract_features(self, x: torch.Tensor) -> torch.Tensor:
         h = self.stem(x)
         for stage in self.stages:

@@ -20,12 +20,55 @@ from ecg_classifier.data.annotations import CLASS_NAMES
 from ecg_classifier.data.causal_qrs import detect_qrs_causal, match_detected_to_reference
 from ecg_classifier.inference.gradcam import compute_gradcam_1d
 from ecg_classifier.inference.predict import ECGPredictor
+from ecg_classifier.models.sphygmosnet import SphygmosConfig, SphygmosNet
 
 DEFAULT_BUNDLE_PATH = Path("assets/demo_bundle.npz")
 DEFAULT_CHECKPOINT_CANDIDATES = (
+    Path("assets/checkpoints/sphygmos_offline_final.pt"),
     Path("artifacts/checkpoints/wave3_cross_db_cnn1d.pt"),
     Path("artifacts/checkpoints/best_cnn1d.pt"),
 )
+CONTROL_CHECKPOINT_CANDIDATES = (
+    Path("artifacts/checkpoints/best_cnn1d.pt"),
+    Path("artifacts/checkpoints/wave4_fusion_cnn1d.pt"),
+)
+
+
+class _ModelShim:
+    """Minimal predictor interface: exposes `.model` and a display name."""
+
+    def __init__(self, model: torch.nn.Module, name: str) -> None:
+        self.model = model
+        self.name = name
+
+
+def load_any_checkpoint(ckpt: Path) -> _ModelShim | None:
+    """Load either a SphygmosNet grid checkpoint or a wave-5 CNN checkpoint."""
+    if not ckpt or not ckpt.exists():
+        return None
+    try:
+        raw = torch.load(ckpt, map_location="cpu", weights_only=False)
+    except Exception:
+        try:
+            pred = ECGPredictor.from_checkpoint(ckpt, device="cpu")
+            return _ModelShim(pred.model, "wave5-cnn")
+        except Exception:
+            return None
+    payload = raw.get("model_payload", {}) if isinstance(raw, dict) else {}
+    if payload.get("model_type") == "sphygmosnet":
+        cfg = SphygmosConfig.from_dict(payload["sphygmos_config"])
+        model = SphygmosNet(cfg)
+        model.load_state_dict(raw["model_state_dict"])
+        model.eval()
+        for p in model.parameters():
+            p.requires_grad_(True)  # Grad-CAM needs grads; inference stays no-grad where used
+        variant = raw.get("metadata", {}).get("variant", "sphygmosnet")
+        return _ModelShim(model, f"sphygmosnet-{variant}")
+    try:
+        pred = ECGPredictor.from_checkpoint(ckpt, device="cpu")
+        return _ModelShim(pred.model, "wave5-cnn")
+    except Exception:
+        return None
 
 
 @dataclass(frozen=True)
@@ -64,6 +107,11 @@ class BeatDiagnosis:
     gradcam: np.ndarray              # (256,) in [0, 1]
     template_corr: float
     pre_rr_ratio: float
+    model_name: str = "unknown"
+    control_probabilities: dict | None = None
+    control_predicted_class: str | None = None
+    tuned_probabilities: dict | None = None
+    tuned_predicted_class: str | None = None
 
 
 @dataclass(frozen=True)
@@ -107,12 +155,16 @@ class DemoEngine:
         self,
         samples: list[CuratedBeatSample],
         strips: list[RawECGStrip],
-        predictor: ECGPredictor | None,
+        predictor: Any | None,
         review_entropy_threshold: float = 0.52,
+        control_predictor: Any | None = None,
+        class_multipliers: list[float] | None = None,
     ) -> None:
         self.samples = samples
         self.strips = strips
         self.predictor = predictor
+        self.control_predictor = control_predictor
+        self.class_multipliers = class_multipliers
         self.review_entropy_threshold = review_entropy_threshold
 
     @classmethod
@@ -129,8 +181,21 @@ class DemoEngine:
                 if cand.exists():
                     ckpt = cand
                     break
-        predictor = ECGPredictor.from_checkpoint(ckpt, device="cpu") if ckpt and ckpt.exists() else None
-        return cls(samples=samples, strips=strips, predictor=predictor)
+        predictor = load_any_checkpoint(ckpt) if ckpt else None
+        multipliers = None
+        if ckpt is not None:
+            sidecar = ckpt.with_name(ckpt.stem + "_multipliers.json")
+            if sidecar.exists():
+                import json as _json
+
+                multipliers = [float(v) for v in _json.loads(sidecar.read_text())["class_multipliers"]]
+        control = None
+        for cand in CONTROL_CHECKPOINT_CANDIDATES:
+            if cand.exists() and (predictor is None or cand != ckpt):
+                control = load_any_checkpoint(cand)
+                if control is not None:
+                    break
+        return cls(samples=samples, strips=strips, predictor=predictor, control_predictor=control, class_multipliers=multipliers)
 
     @staticmethod
     def _load_bundle(bundle_path: Path) -> tuple[list[CuratedBeatSample], list[RawECGStrip]]:
@@ -239,6 +304,29 @@ class DemoEngine:
         p_clip = np.clip(probs, 1e-12, 1.0)
         entropy = float(-np.sum(p_clip * np.log(p_clip)))
 
+        control_probs_dict = None
+        control_pred_class = None
+        if self.control_predictor is not None:
+            cm = self.control_predictor.model
+            c_in_ch = int(getattr(cm, "in_channels", 1))
+            c_aux_dim = int(getattr(cm, "num_rr_features", 0))
+            cx = np.stack([wf, res], axis=0)[None, :, :] if c_in_ch >= 2 else wf[None, None, :]
+            cx_t = torch.from_numpy(cx.astype(np.float32))
+            ca_t = torch.from_numpy(aux[:c_aux_dim][None, :].astype(np.float32)) if c_aux_dim > 0 else None
+            with torch.inference_mode():
+                c_logits = cm(cx_t, ca_t) if ca_t is not None else cm(cx_t)
+                c_probs = F.softmax(c_logits, dim=-1).squeeze(0).cpu().numpy()
+            control_probs_dict = {CLASS_NAMES[i]: float(c_probs[i]) for i in range(len(CLASS_NAMES))}
+            control_pred_class = CLASS_NAMES[int(np.argmax(c_probs))]
+
+        tuned_probs_dict = None
+        tuned_pred_class = None
+        if self.class_multipliers is not None:
+            mult = np.asarray(self.class_multipliers, dtype=np.float64)
+            tuned_idx = int(np.argmax(probs.astype(np.float64) * mult))
+            tuned_probs_dict = {CLASS_NAMES[i]: float(probs[i] * mult[i]) for i in range(len(CLASS_NAMES))}
+            tuned_pred_class = CLASS_NAMES[tuned_idx]
+
         return BeatDiagnosis(
             sample=sample,
             predicted_class=CLASS_NAMES[pred_idx],
@@ -251,6 +339,11 @@ class DemoEngine:
             gradcam=cam.astype(np.float32),
             template_corr=float(aux[6]) if len(aux) > 6 else 1.0,
             pre_rr_ratio=float(aux[3]) if len(aux) > 3 else 1.0,
+            model_name=self.predictor.name if self.predictor is not None else "unavailable",
+            control_probabilities=control_probs_dict,
+            control_predicted_class=control_pred_class,
+            tuned_probabilities=tuned_probs_dict,
+            tuned_predicted_class=tuned_pred_class,
         )
 
     def run_qrs_strip(self, strip_idx: int) -> QRSStripDiagnosis:

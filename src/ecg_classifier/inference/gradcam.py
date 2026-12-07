@@ -54,7 +54,13 @@ def compute_gradcam_1d(
     activations: list[torch.Tensor] = []
     gradients: list[torch.Tensor] = []
 
-    target_layer = model.features[-1]
+    if hasattr(model, "features"):
+        target_layer = model.features[-1]
+    elif hasattr(model, "stages"):
+        # SphygmosNet: final residual block of the last stage (highest-level spatial map)
+        target_layer = model.stages[-1][-1]
+    else:
+        raise ValueError(f"no Grad-CAM target layer known for {type(model).__name__}")
 
     def fwd_hook(_module: torch.nn.Module, _inp: tuple[torch.Tensor, ...], out: torch.Tensor) -> None:
         activations.append(out)
