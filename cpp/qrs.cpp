@@ -347,6 +347,71 @@ MultiLeadQRSResult detect_qrs_multilead_causal(
     return out;
 }
 
+MultiLeadQRSResult detect_qrs_union_causal(
+    const std::vector<double>& signals,
+    int64_t n_samples,
+    int n_leads,
+    int fs,
+    int post_samples,
+    double warmup_seconds,
+    double merge_gap_ms,
+    int n_voting) {
+    MultiLeadQRSResult out;
+    out.scores = lead_quality_scores(signals, n_samples, n_leads, fs, warmup_seconds);
+    std::vector<int> order(n_leads);
+    for (int i = 0; i < n_leads; ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return out.scores[a] > out.scores[b]; });
+    int nv = std::max(1, std::min(n_voting, n_leads));
+
+    struct Stream { std::vector<int64_t> peaks; std::vector<int64_t> dets; };
+    std::vector<Stream> streams;
+    for (int k = 0; k < nv; ++k) {
+        int ch = order[k];
+        std::vector<double> sig(n_samples);
+        for (int64_t t = 0; t < n_samples; ++t) sig[t] = signals[t * n_leads + ch];
+        auto q = detect_qrs_causal_v2(sig, fs, post_samples, 200.0, 150.0, 90.0, warmup_seconds);
+        streams.push_back({q.r_peaks, q.detect_samples});
+    }
+    out.selected_lead = order[0];
+
+    std::vector<int64_t> rp, ds;
+    if (streams.size() == 1) {
+        rp = streams[0].peaks;
+        ds = streams[0].dets;
+    } else {
+        // first-wins merge of stream 0 and 1
+        int64_t gap = static_cast<int64_t>(std::llround(merge_gap_ms * fs / 1000.0));
+        size_t i = 0, j = 0;
+        int64_t last_emit = -1000000000;
+        while (i < streams[0].dets.size() || j < streams[1].dets.size()) {
+            int src;
+            if (j >= streams[1].dets.size() || (i < streams[0].dets.size() && streams[0].dets[i] <= streams[1].dets[j])) {
+                src = 0;
+            } else {
+                src = 1;
+            }
+            int64_t d = src == 0 ? streams[0].dets[i] : streams[1].dets[j];
+            int64_t peak = src == 0 ? streams[0].peaks[i] : streams[1].peaks[j];
+            if (d - last_emit > gap) {
+                rp.push_back(peak);
+                ds.push_back(d);
+                last_emit = d;
+            }
+            if (src == 0) ++i; else ++j;
+        }
+    }
+
+    out.qrs.r_peaks = rp;
+    out.qrs.detect_samples = ds;
+    out.qrs.decision_samples.resize(rp.size());
+    out.qrs.delay_ms.resize(rp.size());
+    for (size_t k = 0; k < rp.size(); ++k) {
+        out.qrs.decision_samples[k] = std::max(ds[k], rp[k] + post_samples);
+        out.qrs.delay_ms[k] = static_cast<double>(out.qrs.decision_samples[k] - rp[k]) / fs * 1000.0;
+    }
+    return out;
+}
+
 MatchResult match_detected_to_reference(
     const std::vector<int64_t>& det_peaks,
     const std::vector<int64_t>& ref_peaks,

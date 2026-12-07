@@ -36,7 +36,7 @@ DS2_RECORDS = "200,201,202,203,205,207,208,209,210,212,213,214,215,217,219,220,2
 CACHE = ROOT / "artifacts" / "detection_cache"
 
 
-def run_record(binary: Path, weights: str, db: str, recname: str, workdir: Path) -> dict:
+def run_record(binary: Path, weights: str, db: str, recname: str, workdir: Path, use_union: bool = False) -> dict:
     cache_file = CACHE / f"{db}_{recname}.npz"
     z = np.load(cache_file, allow_pickle=True)
     ref_peaks = z["ref_peaks"]
@@ -44,8 +44,10 @@ def run_record(binary: Path, weights: str, db: str, recname: str, workdir: Path)
 
     record_path = str(ROOT / "data" / "raw" / db / recname)
     csv_path = workdir / f"{db}_{recname}.csv"
-    res = subprocess.run(
-        [str(binary), "--weights", weights, "--record", record_path, "--out", str(csv_path), "--quiet"],
+    cmd = [str(binary), "--weights", weights, "--record", record_path, "--out", str(csv_path), "--quiet"]
+    if use_union:
+        cmd.append("--union")
+    res = subprocess.run(cmd,
         capture_output=True,
         text=True,
         timeout=600,
@@ -69,6 +71,7 @@ def run_record(binary: Path, weights: str, db: str, recname: str, workdir: Path)
     return {
         "record": recname,
         "db": db,
+        "delay_ms": np.asarray(z["delay_ms"], dtype=np.float64),
         "det_peaks": det_peaks,
         "preds": preds,
         "probs": probs,
@@ -106,6 +109,7 @@ def evaluate_cohort(records: list[dict], name: str, orig_fs: int) -> dict:
     m_ypred: list[int] = []
     m_probs: list[np.ndarray] = []
     all_infer: list[np.ndarray] = []
+    all_delay: list[np.ndarray] = []
     # async episode inputs
     ep_yt: list[int] = []
     ep_pt: list[int] = []
@@ -143,6 +147,7 @@ def evaluate_cohort(records: list[dict], name: str, orig_fs: int) -> dict:
                 joint_fn[int(rec["ref_true"][rj])] += 1
 
         all_infer.append(rec["infer_ms"])
+        all_delay.append(rec["delay_ms"])
         valid = rec["ref_true"] >= 0
         ep_yt.extend(int(x) for x in rec["ref_true"][valid])
         ep_pt.extend(int(x) for x in rec["ref_peaks"][valid])
@@ -178,6 +183,7 @@ def evaluate_cohort(records: list[dict], name: str, orig_fs: int) -> dict:
     )
 
     infer = np.concatenate(all_infer) if all_infer else np.zeros(1)
+    delay = np.concatenate(all_delay) if all_delay else np.zeros(1)
     resample_buffer_ms = 1000.0 / orig_fs
     return {
         "cohort": name,
@@ -196,7 +202,10 @@ def evaluate_cohort(records: list[dict], name: str, orig_fs: int) -> dict:
         "latency_ms": {
             "infer_p50": float(np.percentile(infer, 50)),
             "infer_p95": float(np.percentile(infer, 95)),
+            "qrs_decision_p50": float(np.percentile(delay, 50)),
+            "qrs_decision_p95": float(np.percentile(delay, 95)),
             "resample_buffer_ms": float(resample_buffer_ms),
+            "end_to_end_p95": float(np.percentile(delay, 95) + np.percentile(infer, 95) + resample_buffer_ms),
         },
     }
 
@@ -224,6 +233,7 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--cohorts", nargs="+", default=["mitdb", "incartdb"])
     ap.add_argument("--max-records", type=int, default=0)
+    ap.add_argument("--union", action="store_true", help="use union multi-lead detection instead of single best lead")
     args = ap.parse_args()
 
     workdir = Path(tempfile.mkdtemp(prefix="joint_eval_"))
@@ -234,7 +244,7 @@ def main() -> int:
         "incartdb": [("incartdb", h.stem, 257) for h in sorted((ROOT / "data" / "raw" / "incartdb").glob("*.hea"))],
     }
 
-    out = {}
+    out = {"detection_mode": "union" if args.union else "single"}
     for name in args.cohorts:
         entries = cohorts[name]
         if args.max_records:
@@ -244,7 +254,7 @@ def main() -> int:
             if not (CACHE / f"{db}_{recname}.npz").exists():
                 print(f"skip {db}/{recname}: no detection cache", flush=True)
                 continue
-            records.append(run_record(binary, args.weights, db, recname, workdir))
+            records.append(run_record(binary, args.weights, db, recname, workdir, use_union=args.union))
             print(f"evaluated {db}/{recname}", flush=True)
         out[name] = evaluate_cohort(records, name, entries[0][2])
         print(

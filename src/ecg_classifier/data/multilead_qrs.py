@@ -220,3 +220,80 @@ def detect_qrs_multilead_causal(
         selected_lead=best,
         lead_scores=scores,
     )
+
+
+def merge_detection_streams_causal(
+    peaks_a: np.ndarray,
+    peaks_b: np.ndarray,
+    detect_a: np.ndarray,
+    detect_b: np.ndarray,
+    merge_gap_samples: int = 80,
+) -> tuple[np.ndarray, np.ndarray]:
+    """First-wins causal merge of two detection streams.
+
+    Emit the first detection immediately; suppress any detection in the other stream that
+    fires within `merge_gap_samples` of an already-emitted detection. Exactly implementable
+    online with zero added latency — no offline peeking — which is why positions come from
+    the first firing lead rather than a cluster consensus.
+    """
+    events = sorted(
+        [(int(d), 0, i) for i, d in enumerate(detect_a)] + [(int(d), 1, i) for i, d in enumerate(detect_b)],
+        key=lambda e: e[0],
+    )
+    out_peaks: list[int] = []
+    out_detect: list[int] = []
+    last_emit = -10**9
+    for d, src, i in events:
+        if d - last_emit <= merge_gap_samples:
+            continue
+        peak = int(peaks_a[i]) if src == 0 else int(peaks_b[i])
+        out_peaks.append(peak)
+        out_detect.append(int(d))
+        last_emit = int(d)
+    return np.asarray(out_peaks, dtype=np.int64), np.asarray(out_detect, dtype=np.int64)
+
+
+def detect_qrs_union_causal(
+    signals: np.ndarray,
+    fs: int = 360,
+    post_samples: int = 18,
+    warmup_seconds: float = 3.0,
+    merge_gap_ms: float = 222.0,
+    n_voting: int = 2,
+) -> MultiLeadQRSResult:
+    """Union detection over the top-`n_voting` warmup-scored leads with first-wins merging.
+
+    Empirical basis: precision of the single-lead v2 detector is 99-100% on most records, so
+    the union imports little noise while recovering amplitude-modulated misses — measured on
+    failure records: 201 recall 74->93%, 114 84->99%, I14 69->99.9%, I02 92->99.9%. The cost
+    is precision on noise-spike records (203: fp 17->199), an end-to-end tradeoff scored by
+    the joint evaluation, since artifact detections lack ectopic morphology downstream.
+    """
+    sigs = np.asarray(signals, dtype=np.float64)
+    if sigs.ndim == 1:
+        sigs = sigs[:, None]
+    scores = lead_quality_scores(sigs, fs=fs, warmup_seconds=warmup_seconds)
+    order = np.argsort(scores)[::-1]
+    top = order[: max(1, min(n_voting, sigs.shape[1]))]
+
+    per_lead = []
+    for ch in top:
+        rp, ds, dec, delay = detect_qrs_causal_v2(sigs[:, ch], fs=fs, post_samples=post_samples, warmup_seconds=warmup_seconds)
+        per_lead.append((rp, ds))
+
+    if len(per_lead) == 1:
+        rp, ds = per_lead[0]
+    else:
+        gap = int(round(merge_gap_ms * fs / 1000.0))
+        rp, ds = merge_detection_streams_causal(per_lead[0][0], per_lead[1][0], per_lead[0][1], per_lead[1][1], gap)
+
+    dec = np.maximum(ds, rp + int(post_samples))
+    delay = (dec - rp).astype(np.float64) / float(fs) * 1000.0
+    return MultiLeadQRSResult(
+        r_peaks=rp,
+        detect_samples=ds,
+        decision_samples=dec,
+        delay_ms=delay,
+        selected_lead=int(top[0]),
+        lead_scores=scores,
+    )

@@ -78,4 +78,17 @@ MultiLeadQRSResult detect_qrs_multilead_causal(
     int post_samples = 18,
     double warmup_seconds = 3.0);
 
+// Union detection over the top-n_voting scored leads with first-wins causal merging:
+// emit the first detection immediately, suppress detections in the other stream within
+// merge_gap of an emitted one. Exactly implementable online with zero added latency.
+MultiLeadQRSResult detect_qrs_union_causal(
+    const std::vector<double>& signals,
+    int64_t n_samples,
+    int n_leads,
+    int fs = 360,
+    int post_samples = 18,
+    double warmup_seconds = 3.0,
+    double merge_gap_ms = 222.0,
+    int n_voting = 2);
+
 }  // namespace sphygmos

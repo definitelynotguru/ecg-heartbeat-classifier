@@ -46,6 +46,7 @@ int main(int argc, char** argv) {
     int raw_leads = 1;
     int max_beats = 0;
     bool quiet = false;
+    bool use_union = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&](const char* n) -> std::string {
@@ -60,6 +61,7 @@ int main(int argc, char** argv) {
         else if (a == "--raw-input") raw_path = next("--raw-input");
         else if (a == "--raw-fs") raw_fs = std::stod(next("--raw-fs"));
         else if (a == "--raw-leads") raw_leads = std::stoi(next("--raw-leads"));
+        else if (a == "--union") use_union = true;
         else if (a == "--quiet") quiet = true;
         else { std::cerr << "unknown arg: " << a << "\n"; return 2; }
     }
@@ -113,7 +115,9 @@ int main(int argc, char** argv) {
 
         // causal multi-lead QRS detection (warm-up suppressed lead scoring + search-back)
         auto t0 = std::chrono::steady_clock::now();
-        auto ml = sphygmos::detect_qrs_multilead_causal(mat, n_out, rec.num_signals, 360);
+        auto ml = use_union
+            ? sphygmos::detect_qrs_union_causal(mat, n_out, rec.num_signals, 360)
+            : sphygmos::detect_qrs_multilead_causal(mat, n_out, rec.num_signals, 360);
         sphygmos::CausalQRSResult qrs = ml.qrs;
         int ch = ml.selected_lead;
         // classification features use the same causally-selected lead as detection
