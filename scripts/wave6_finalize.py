@@ -210,6 +210,19 @@ def main() -> int:
         out["joint_arbitration"] = arb
         print(f"[finalize] joint arbitration: {json.dumps(arb)}")
 
+    # 6. paired patient bootstrap: sphygmosnet (3-seed mean) vs 9.5k control
+    try:
+        run(
+            [sys.executable, str(ROOT / "scripts" / "wave6_paired_bootstrap.py"),
+             "--artifacts", str(artifacts)],
+            "paired patient bootstrap sphygmosnet vs control",
+        )
+        pb = ROOT / "artifacts" / "metrics" / "wave6_paired_bootstrap.json"
+        if pb.exists():
+            out["paired_bootstrap"] = json.loads(pb.read_text())
+    except RuntimeError as e:
+        print(f"[finalize] paired bootstrap skipped: {e}")
+
     (ROOT / "artifacts").mkdir(exist_ok=True)
     final_path = ROOT / "artifacts" / "wave6_results.json"
     final_path.write_text(json.dumps(out, indent=2, default=str))
