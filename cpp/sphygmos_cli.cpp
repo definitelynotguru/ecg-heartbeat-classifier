@@ -8,6 +8,7 @@
 // aux = num_aux floats; expect = num_classes floats (reference logits for validation).
 // Prints: logits then probabilities, one per line key=value; with --expect prints max_abs_diff.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
