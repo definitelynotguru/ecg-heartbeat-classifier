@@ -68,10 +68,11 @@ def run_record(binary: Path, weights: str, db: str, recname: str, workdir: Path,
     # reference true classes in AAMI 4-class space (drop unmappable beats)
     ref_true = np.asarray([AAMI_MAP.get(s, -1) for s in ref_symbols], dtype=np.int64)
 
+    delay_ms = (decision_samples - det_peaks).astype(np.float64) / 360.0 * 1000.0
     return {
         "record": recname,
         "db": db,
-        "delay_ms": np.asarray(z["delay_ms"], dtype=np.float64),
+        "delay_ms": delay_ms,
         "det_peaks": det_peaks,
         "preds": preds,
         "probs": probs,
@@ -234,6 +235,7 @@ def main() -> int:
     ap.add_argument("--cohorts", nargs="+", default=["mitdb", "incartdb"])
     ap.add_argument("--max-records", type=int, default=0)
     ap.add_argument("--union", action="store_true", help="use union multi-lead detection instead of single best lead")
+    ap.add_argument("--workers", type=int, default=8, help="parallel record workers (subprocess-bound)")
     args = ap.parse_args()
 
     workdir = Path(tempfile.mkdtemp(prefix="joint_eval_"))
@@ -242,6 +244,7 @@ def main() -> int:
     cohorts: dict[str, list[tuple[str, str, int]]] = {
         "mitdb": [("mitdb", r, 360) for r in DS2_RECORDS],
         "incartdb": [("incartdb", h.stem, 257) for h in sorted((ROOT / "data" / "raw" / "incartdb").glob("*.hea"))],
+        "edb": [("edb", h.stem, 250) for h in sorted((ROOT / "data" / "raw" / "edb").glob("*.hea"))],
     }
 
     out = {"detection_mode": "union" if args.union else "single"}
@@ -249,13 +252,22 @@ def main() -> int:
         entries = cohorts[name]
         if args.max_records:
             entries = entries[: args.max_records]
+        entries = [e for e in entries if (CACHE / f"{e[0]}_{e[1]}.npz").exists()]
+        skipped = len(cohorts[name]) - len(entries) if not args.max_records else 0
+        if skipped:
+            print(f"{name}: {skipped} records skipped (no detection cache)", flush=True)
+
+        def _run_one(e):
+            db, recname, _fs = e
+            return run_record(binary, args.weights, db, recname, workdir, use_union=args.union)
+
+        from concurrent.futures import ThreadPoolExecutor
+        workers = min(args.workers, max(1, len(entries)))
         records = []
-        for db, recname, fs_orig in entries:
-            if not (CACHE / f"{db}_{recname}.npz").exists():
-                print(f"skip {db}/{recname}: no detection cache", flush=True)
-                continue
-            records.append(run_record(binary, args.weights, db, recname, workdir, use_union=args.union))
-            print(f"evaluated {db}/{recname}", flush=True)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for rec in pool.map(_run_one, entries):
+                records.append(rec)
+                print(f"evaluated {rec.get('db', '?')}/{rec.get('record', '?')} ({len(records)}/{len(entries)})", flush=True)
         out[name] = evaluate_cohort(records, name, entries[0][2])
         print(
             f"{name}: det R/P {out[name]['detection']['recall']*100:.1f}/{out[name]['detection']['precision']*100:.1f}% "

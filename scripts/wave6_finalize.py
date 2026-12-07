@@ -181,15 +181,34 @@ def main() -> int:
     )
     out["streaming_parity"] = "PASSED" if "STREAM VALIDATION PASSED" in parity.stdout else "FAILED"
 
-    # 5. joint system evaluation with trained weights
+    # 5. joint system evaluation with trained weights — single-lead vs union arbitration
     if not args.skip_joint:
-        joint_path = ROOT / "artifacts" / "wave6_joint_eval.json"
-        run(
-            [sys.executable, str(ROOT / "scripts" / "evaluate_joint_system.py"),
-             "--weights", str(prefix), "--out", str(joint_path)],
-            "joint system evaluation (mitdb + incartdb, full C++ system)",
-        )
-        out["joint_eval"] = json.loads(joint_path.read_text())
+        joint_out = {}
+        for mode, extra in (("single", []), ("union", ["--union"])):
+            joint_path = ROOT / "artifacts" / f"wave6_joint_eval_{mode}.json"
+            run(
+                [sys.executable, str(ROOT / "scripts" / "evaluate_joint_system.py"),
+                 "--weights", str(prefix), "--out", str(joint_path), "--cohorts", "mitdb", "incartdb", "edb"] + extra,
+                f"joint system evaluation ({mode} detection, mitdb + incartdb + edb)",
+            )
+            joint_out[mode] = json.loads(joint_path.read_text())
+        # arbitration: pick per cohort the mode with better joint event-level macro F1
+        arb = {}
+        for cohort in ("mitdb", "incartdb", "edb"):
+            row = {}
+            for mode in ("single", "union"):
+                c = joint_out[mode].get(cohort)
+                if c is not None:
+                    row[mode] = c["joint_event_level"]["macro_f1"]
+            if len(row) == 2:
+                arb[cohort] = {
+                    "single_joint_mf1": row["single"], "union_joint_mf1": row["union"],
+                    "winner": "union" if row["union"] > row["single"] else "single",
+                    "delta": row["union"] - row["single"],
+                }
+        out["joint_eval"] = joint_out
+        out["joint_arbitration"] = arb
+        print(f"[finalize] joint arbitration: {json.dumps(arb)}")
 
     (ROOT / "artifacts").mkdir(exist_ok=True)
     final_path = ROOT / "artifacts" / "wave6_results.json"
