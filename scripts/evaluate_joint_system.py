@@ -39,8 +39,11 @@ CACHE = ROOT / "artifacts" / "detection_cache"
 def run_record(binary: Path, weights: str, db: str, recname: str, workdir: Path, use_union: bool = False) -> dict:
     cache_file = CACHE / f"{db}_{recname}.npz"
     z = np.load(cache_file, allow_pickle=True)
-    ref_peaks = z["ref_peaks"]
-    ref_symbols = [str(s) for s in z["ref_symbols"]]
+    ref_peaks_all = z["ref_peaks"]
+    ref_symbols_all = [str(sym) for sym in z["ref_symbols"]]
+    beat_mask = np.asarray([sym in BEAT_SYMBOLS for sym in ref_symbols_all], dtype=bool)
+    ref_peaks = ref_peaks_all[beat_mask]
+    ref_symbols = [sym for sym, keep in zip(ref_symbols_all, beat_mask) if keep]
 
     record_path = str(ROOT / "data" / "raw" / db / recname)
     csv_path = workdir / f"{db}_{recname}.csv"
@@ -125,7 +128,7 @@ def evaluate_cohort(records: list[dict], name: str, orig_fs: int) -> dict:
         matched_ref = {p[1] for p in pairs}
         det_tp += len(pairs)
         det_fp += len(rec["det_peaks"]) - len(pairs)
-        det_fn += int(np.sum(rec["ref_true"] >= 0)) - len(pairs)
+        det_fn += len(rec["ref_peaks"]) - len(pairs)
 
         for di, rj in pairs:
             t = int(rec["ref_true"][rj])
