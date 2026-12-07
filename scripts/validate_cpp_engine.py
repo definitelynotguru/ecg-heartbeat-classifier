@@ -53,10 +53,12 @@ def main() -> int:
 
     # 3. compile C++
     binary = WORK / "sphygmos-cli"
-    compile_cmd = [
-        "clang++", "-O3", "-std=c++17", "-march=native",
-        "-DSPHYG_USE_ACCELERATE",
-        "-framework", "Accelerate",
+    import platform
+
+    compile_cmd = ["c++", "-O3", "-std=c++17"]
+    if platform.system() == "Darwin":
+        compile_cmd += ["-march=native", "-DSPHYG_USE_ACCELERATE", "-framework", "Accelerate"]
+    compile_cmd += [
         str(ROOT / "cpp" / "sphygmos_runtime.cpp"),
         str(ROOT / "cpp" / "sphygmos_cli.cpp"),
         "-o", str(binary),

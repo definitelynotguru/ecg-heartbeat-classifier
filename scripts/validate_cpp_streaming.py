@@ -88,16 +88,17 @@ def main() -> int:
     # 2. compile the streaming binary
     binary = WORK / "sphygmos-stream"
     cpp = ROOT / "cpp"
-    subprocess.run(
-        [
-            "clang++", "-O3", "-std=c++17", "-march=native", "-DSPHYG_USE_ACCELERATE",
-            "-I", str(cpp), "-framework", "Accelerate",
-            str(cpp / "wfdb.cpp"), str(cpp / "dsp.cpp"), str(cpp / "qrs.cpp"),
-            str(cpp / "features.cpp"), str(cpp / "sphygmos_runtime.cpp"), str(cpp / "sphygmos_stream.cpp"),
-            "-o", str(binary),
-        ],
-        check=True,
-    )
+    import platform
+
+    compile_cmd = ["c++", "-O3", "-std=c++17", "-I", str(cpp)]
+    if platform.system() == "Darwin":
+        compile_cmd += ["-march=native", "-DSPHYG_USE_ACCELERATE", "-framework", "Accelerate"]
+    compile_cmd += [
+        str(cpp / "wfdb.cpp"), str(cpp / "dsp.cpp"), str(cpp / "qrs.cpp"),
+        str(cpp / "features.cpp"), str(cpp / "sphygmos_runtime.cpp"), str(cpp / "sphygmos_stream.cpp"),
+        "-o", str(binary),
+    ]
+    subprocess.run(compile_cmd, check=True)
 
     # 3. python reference on record 200
     record = str(ROOT / "data" / "raw" / "mitdb" / "200")
