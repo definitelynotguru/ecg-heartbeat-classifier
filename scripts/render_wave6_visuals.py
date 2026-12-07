@@ -658,8 +658,109 @@ document.fonts.ready.then(() => {{
 </body></html>"""
 
 
+# --------------------------------------------------------------------------------------
+# HERO — wave 6 banner
+# --------------------------------------------------------------------------------------
+
+def build_hero(ecg_trace: list[float]) -> str:
+    W, H = 1280, 420
+    data_js = json.dumps({"trace": ecg_trace})
+    return f"""{COMMON_HEAD}
+<canvas id="c" width="{W*2}" height="{H*2}" style="width:{W}px;height:{H}px;"></canvas>
+<script>
+{BAYER_JS}
+const DATA = {data_js};
+document.fonts.ready.then(() => {{
+  const ctx = document.getElementById('c').getContext('2d');
+  ctx.scale(2, 2);
+  const W = {W}, H = {H};
+
+  ctx.fillStyle = PAL.bg;
+  ctx.fillRect(0, 0, W, H);
+  drawDitherAmbient(ctx, W, H, 3);
+
+  drawDitherRect(ctx, 44, 246, W - 88, 72, PAL.sage, 0.04, 0.14, 3, false);
+
+  ctx.strokeStyle = '#262C33';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(18.5, 18.5, W - 37, H - 37);
+
+  ctx.fillStyle = PAL.muted;
+  ctx.font = '500 11px "IBM Plex Mono", monospace';
+  ctx.fillText('SPHYGMOSNET  ·  PATIENT-DISJOINT  ·  STRICT-CAUSAL  ·  DEPENDENCY-FREE C++', 44, 52);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = rgbStr(PAL.sage, 0.95);
+  ctx.fillText('WAVE 6 · EMPIRICAL', W - 44, 52);
+  ctx.textAlign = 'left';
+
+  ctx.fillStyle = PAL.ink;
+  ctx.font = '400 54px "Instrument Serif", Georgia, serif';
+  ctx.fillText('ECG Heartbeat Classifier', 44, 114);
+
+  ctx.fillStyle = PAL.muted;
+  ctx.font = '400 13px "IBM Plex Mono", monospace';
+  ctx.fillText('A 1,043,506-param dilated residual CNN and a dependency-free C++ engine — every number measured on unseen patients, in unseen hospitals, end-to-end.', 44, 144);
+
+  // Live MIT-BIH trace strip
+  const tx = 44, ty = 178, tw = W - 88, th = 140;
+  const tr = DATA.trace;
+  const n = tr.length;
+  let mn = Math.min(...tr), mx = Math.max(...tr);
+  const span = Math.max(mx - mn, 1e-6);
+  ctx.strokeStyle = 'rgba(234,231,223,0.92)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {{
+    const x = tx + (i / (n - 1)) * tw;
+    const y = ty + th - ((tr[i] - mn) / span) * th;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }}
+  ctx.stroke();
+  // r-peak tick markers at thirds (visual rhythm)
+  ctx.fillStyle = rgbStr(PAL.rose, 0.9);
+  for (const frac of [0.335, 0.5, 0.665]) {{
+    const x = tx + frac * tw;
+    ctx.fillRect(x, ty - 6, 1.5, 8);
+  }}
+
+  // KPI strip
+  const kpis = [
+    ['1,043,506', 'params — dilated residual CNN'],
+    ['2,090x', 'realtime — 30 min in 861 ms'],
+    ['5.2e-07', 'numeric parity vs python'],
+    ['0.282 ms', 'per-beat inference, 1 thread'],
+    ['79 ms', 'end-to-end p95 decision latency'],
+    ['98.6/98.8', 'INCART causal detection R/P'],
+  ];
+  const kw = (W - 88) / kpis.length;
+  kpis.forEach((k, i) => {{
+    const x = 44 + i * kw;
+    ctx.fillStyle = rgbStr(PAL.sage, 0.95);
+    ctx.font = '400 21px "Instrument Serif", serif';
+    ctx.fillText(k[0], x, 386);
+    ctx.fillStyle = PAL.dim;
+    ctx.font = '400 9px "IBM Plex Mono", monospace';
+    ctx.fillText(k[1], x, 402);
+  }});
+}});
+</script>
+</body></html>"""
+
+
+def _sample_real_ecg_trace() -> list[float]:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from render_v5_visuals import _sample_real_ecg_trace as sampler
+        return sampler()
+    except Exception:
+        import math
+        return [round(math.sin(v / 8.0), 4) for v in range(360)]
+
+
 def main() -> None:
     plates = [
+        (OUT_DIR / "w6_hero_dither.png", 1280, 420, build_hero(_sample_real_ecg_trace())),
         (OUT_DIR / "w6_detection_dither.png", 1280, 760, build_plate_detection()),
         (OUT_DIR / "w6_engine_dither.png", 1280, 720, build_plate_engine()),
         (OUT_DIR / "w6_sphygmosnet_dither.png", 1280, 720, build_plate_sphygmosnet()),

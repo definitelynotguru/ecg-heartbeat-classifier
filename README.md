@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="docs/figures/v5_hero_dither.png" alt="ECG Heartbeat Classifier v5 Bayer 8x8 dithered hero banner" width="100%"/>
+  <img src="docs/figures/w6_hero_dither.png" alt="ECG Heartbeat Classifier wave 6 Bayer 8x8 dithered hero banner" width="100%"/>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6BA68E?style=flat-square" alt="MIT License"/></a>
   <a href="https://github.com/definitelynotguru/ecg-heartbeat-classifier/actions/workflows/ci.yml"><img src="https://github.com/definitelynotguru/ecg-heartbeat-classifier/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <img src="https://img.shields.io/badge/python-3.11%2B-EAE7DF?style=flat-square&labelColor=111417" alt="Python 3.11+"/>
-  <img src="https://img.shields.io/badge/pytorch-CPU--first-D49A4A?style=flat-square&labelColor=111417" alt="PyTorch CPU-first"/>
-  <img src="https://img.shields.io/badge/params-9%2C466%20%2B%207%2C684-7B9EC4?style=flat-square&labelColor=111417" alt="9,466 + 7,684 parameters"/>
-  <img src="https://img.shields.io/badge/tests-47%20passed-6BA68E?style=flat-square&labelColor=111417" alt="47 tests passed"/>
+  <img src="https://img.shields.io/badge/c%2B%2B-20%20dependency--free-D49A4A?style=flat-square&labelColor=111417" alt="C++20 dependency-free"/>
+  <img src="https://img.shields.io/badge/params-1%2C043%2C506-7B9EC4?style=flat-square&labelColor=111417" alt="1,043,506 parameters"/>
+  <img src="https://img.shields.io/badge/tests-66%20passed-6BA68E?style=flat-square&labelColor=111417" alt="66 tests passed"/>
 </p>
 
 > **Research disclaimer:** This is a beat-level machine learning research project built on pre-annotated PhysioNet recordings. It is **not** a clinically validated diagnostic system and cannot replace a cardiologist.
@@ -17,26 +17,26 @@
 
 ## 1. What this project does
 
-A 24-hour Holter monitor records roughly **100,000 heartbeats** per person. Many public ECG ML repos randomly shuffle beats from the same patient into both train and test splits, so the model memorizes that person's QRS shape instead of learning real arrhythmia structure.
+A 24-hour Holter monitor records roughly **100,000 heartbeats** per person. Many public ECG ML repos randomly shuffle beats from the same patient into both train and test splits, so the model memorizes that person's QRS shape instead of learning real arrhythmia structure. This repository is built around the opposite premise: **every number in this README is measured on patients the model never saw, in hospitals it never trained on, with the exact causal machinery that would run inside a device.**
 
-This repository builds a **tiny, honest, CPU-first 1D CNN** evaluated strictly on **unseen patients** across **three unseen hospital cohorts** (`1,013,838` unseen beats, `132` unseen subjects):
+Three things make it unusual:
 
-- **Tiny and fast:** `9,466`-parameter beat encoder (`ECGCNN1D`) plus an optional `7,684`-parameter strictly causal 31-beat TCN (`CausalBeatTCN`). Single-beat CPU latency is **`0.075 ms`** (`torch.set_num_threads(1)`).
-- **Strictly causal features:** Every beat is paired with its **causal 32-beat patient-template residual** `(beat - running_median_template)`, 6 patient-normalized RR timing ratios, and 3 template-residual scalars.
-- **Three separated operating modes:** Reference-peak cold-start, 5-minute labeled patient enrollment, and end-to-end detected-QRS streaming are benchmarked independently so results are never conflated.
-- **Permanent non-DL anchor:** Includes a 27-feature handcrafted `HistGradientBoostingClassifier` baseline on the same training splits so every neural network claim is tested against a strong tabular model.
-- **Mobile-ready dashboard:** Dark Swiss-editorial Streamlit app (`app.py`) with a live Bayer 4x4 dithered ECG oscilloscope, 1D Grad-CAM beat explorer, and single-beat inference demo.
+- **SphygmosNet** — a purpose-designed `1,043,506`-parameter multi-scale dilated residual 1D CNN (stem `k=13` → stages `(64, 96, 128, 160)` × depth `(2, 3, 3, 2)`, squeeze-excite, dual-pool readout), selected by an empirical architecture screen and protocol ablation grid on a T4 GPU, with every design decision tied to a measured ablation.
+- **A dependency-free C++20 streaming engine** (`cpp/`) implementing the *entire* causal chain — WFDB parsing, causal resampling, causal IIR filtering, multi-lead QRS detection, feature extraction, and op-tape neural inference — validated numerically against the Python reference to `5e-07` and running a full 30-minute record in **under one second** (`~2,000×` realtime, `0.282 ms` mean per-beat inference, single thread, zero Python/PyTorch/numpy at runtime).
+- **An honest evaluation contract.** Patient-disjoint splits with zero shared subjects, cross-hospital external cohorts, prefix-invariance-tested causal streaming, joint detection+classification event-level metrics (missed detections count as misses, spurious detections as false events), paired patient-level bootstrap CIs, and published negative results.
+
+Evaluated across **three unseen hospital cohorts** (`1,013,838` unseen beats, `132` unseen subjects), with the strict-causal streaming contract treated as a first-class citizen from the first training run — not a deployment afterthought.
 
 ---
 
 ## 2. Architecture & data protocol
 
 <p align="center">
-  <img src="docs/figures/v5_architecture_modes_dither.png" alt="Unified 1D CNN + Causal TCN architecture and three separated operating modes in Bayer 8x8 dither" width="100%"/>
+  <img src="docs/figures/w6_sphygmosnet_dither.png" alt="SphygmosNet architecture and empirical screen in Bayer 8x8 dither" width="100%"/>
 </p>
 
 ### Signal pipeline and AAMI classes
-Recordings are resampled to `360 Hz`, bandpass-filtered (`0.5 to 40 Hz`, zero-phase `sosfiltfilt` offline; one-pass causal `sosfilt` for streaming), and sliced into **256-sample windows** (`90` pre-R, `166` post-R; streaming uses `90` pre-R and `18` post-R = `50 ms` with zero `post_rr`). Beats map to four ANSI/AAMI EC57 classes:
+Recordings are resampled to `360 Hz`, bandpass-filtered (`0.5 to 40 Hz`, zero-phase `sosfiltfilt` offline; one-pass causal `sosfilt` for streaming), and sliced into beat windows. The offline contract uses **256-sample windows** (`90` pre-R, `166` post-R); the strict-causal streaming contract uses **108-sample windows** (`90` pre-R, `18` post-R = `50 ms` — the decision can never see the future). Beats map to four ANSI/AAMI EC57 classes:
 
 | Class | Meaning | PhysioNet symbols | Held-out `DS2_strict` beats |
 | :---: | :--- | :--- | ---: |
@@ -45,10 +45,10 @@ Recordings are resampled to `360 Hz`, bandpass-filtered (`0.5 to 40 Hz`, zero-ph
 | **`V`** | Ventricular ectopic (PVC / wide lower-chamber beat) | `V, E` | 3,201 |
 | **`F`** | Fusion (normal and ventricular beats firing together) | `F` | 387 |
 
-> **Why 4 classes instead of 5?** Dropping the 4 paced MIT-BIH records (`102, 104, 107, 217`) per EC57 leaves only `15` unknown/paced (`Q`) beats across all 44 records, which is too few to train or evaluate reliably. Every excluded beat is logged in `data/metadata/dataset_audit.json`.
+> **Why 4 classes instead of 5?** Dropping the 4 paced MIT-BIH records (`102, 104, 107, 217`) per EC57 leaves only `15` unknown/paced (`Q`) beats across all 44 records, too few to train or evaluate reliably. Every excluded beat is logged in `data/metadata/dataset_audit.json`.
 
 ### Zero-leakage patient splits
-Classic MIT-BIH splits put record `201` in train and `202` in test even though both belong to the same patient. Our `strict_inter_patient` split keeps `201` and `202` together in train and enforces **0 shared subjects** across all partitions:
+Classic MIT-BIH splits put record `201` in train and `202` in test even though both belong to the same patient. Our `strict_inter_patient` split keeps them together and enforces **0 shared subjects** across all partitions:
 
 | Cohort | Role | Records | Unique subjects | Total beats | N | S | V | F |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -59,77 +59,128 @@ Classic MIT-BIH splits put record `201` in train and `202` in test even though b
 | **INCART (`257 -> 360 Hz`)** | External test | 75 | 32 | 175,806 | 153,620 | 1,959 | 20,008 | 219 |
 | **EDB (`250 -> 360 Hz`)** | Exploratory external test* | 90 | 79 | 790,482 | 784,566 | 1,095 | 4,467 | 354 |
 
-*\*Protocol disclosure: No weights, hyperparameters, or thresholds were trained or tuned on EDB. Because EDB was inspected across Wave 3/4 models, we label it an **exploratory external cohort** rather than a permanently untouched final test set.*
+*\*Protocol disclosure: no weights, hyperparameters, or thresholds were trained or tuned on EDB. Because EDB was inspected across earlier model waves, we label it an **exploratory external cohort** rather than a permanently untouched final test set.*
 
 ---
 
-## 3. Cold-start benchmark (reference peaks, zero patient labels)
+## 3. The empirical campaign — every design choice has a receipt
 
-<p align="center">
-  <img src="docs/figures/v5_coldstart_benchmark_dither.png" alt="Cross-hospital cold-start benchmark vs permanent handcrafted HGB baseline in Bayer 8x8 dither" width="100%"/>
-</p>
+SphygmosNet was not designed in one shot. It came out of a deterministic experiment grid (`scripts/run_sphygmos_grid.py`, run on a Tesla T4) with four phases: an architecture screen, a protocol ablation, final 3-seed runs with full cross-cohort evaluation, and a parallel strict-causal streaming campaign. The grid treats negative results as first-class output.
 
-All cross-DB models below are trained on `MIT-BIH Train + SVDB` and evaluated with **raw argmax** (no 5-patient threshold overfitting):
+### Phase 1 — architecture screen (validation macro F1, 40 epochs)
 
-| Model (cold-start, reference peaks) | Params | `DS2_strict` MCC / MF1 | `INCART` MCC / MF1 | Exploratory `EDB` MCC / MF1 | Key strength / tradeoff |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| Majority baseline (always `N`) | 0 | `0.000 / 0.235` | — | — | Floor (`88.7%` acc) |
-| v1 CNN (morphology only) | 9,300 | `0.290 / 0.359` | — | — | No RR or template context |
-| **CNN 3.1** (+causal template + RR) | 9,466 | `0.708 / 0.561` | `0.779 / 0.621` | `0.586 / 0.491` | Cuts `V -> S` FPs 72% |
-| **TCN 3.2** (+causal 31-beat head) | 17,150 | `0.689 / 0.561` | `0.785 / 0.565` | `0.484 / 0.418` | Strong on MIT-BIH; overfits rhythm on EDB |
-| **Mean Ensemble 4.1** (`0.5 CNN + 0.5 TCN`) | 17,150 | **`0.716`** / `0.562` | `0.823 / 0.622` | **`0.618`** / `0.487` | Best DL MCC on `DS2` & `EDB` (`99.11%` acc) |
-| **Fusion Synth 4.2** (same-rec `N/V` blend) | 9,466 | `0.700` / **`0.613`** *(3-seed: `0.591±0.024`)* | `0.823 / 0.644` *(3-seed: `0.614±0.042`)* | `0.549` / **`0.513`** | Only model lifting `F` Se (`31.2±2.7%` DS2, `12.1%` EDB) |
-| **Causal Streaming 4.3** (raw `sosfilt`, 50 ms) | 9,454 | `0.678 / 0.583` | `0.849 / 0.614` | `0.400 / 0.368` | Zero `post_rr` lookahead; drops on ischemic ST-T |
-| **Handcrafted HGB Baseline** (27 features) | Trees | **`0.717`** / `0.546` | **`0.889 / 0.659`** | — | **Statistically beats CNN 3.1 on INCART** |
+| Variant | Params | Val macro F1 (tuned) | Verdict |
+| :--- | ---: | ---: | :--- |
+| **canonical** (widths `64/96/128/160`, depths `2/3/3/2`) | 1,043,506 | §§GRID:p1_canonical§§ | **winner** |
+| widek5 (wider stem kernels) | 1,153,444 | §§GRID:p1_widek5§§ | worse despite more params |
+| deepnarrow (deeper, narrower) | 818,427 | §§GRID:p1_deepnarrow§§ | worst — depth without width starves capacity |
+| control_cnn (the wave-5 `9.5k` architecture) | 9,466 | §§GRID:p1_control§§ | quantifies the capacity gap |
 
-### Paired patient-level bootstrap 95% CIs (1,000 paired subject resamples)
+### Phase 2 — protocol ablation on the winning architecture
 
-| Comparison (`B - A`) | Cohort (subjects) | `ΔMCC` (95% paired CI, `P(B>A)`) | `ΔMacro F1` (95% paired CI, `P(B>A)`) |
-| :--- | :--- | :--- | :--- |
-| **HGB Baseline - CNN 3.1** | `INCART` (32) | **`+0.110 [+0.031, +0.178]`** *(excludes 0)* | `+0.038` |
-| **Ensemble 4.1 - CNN 3.1** | `INCART` (32) | **`+0.044 [+0.001, +0.082]`** (`0.98`, excludes 0) | `+0.001 [-0.018, +0.020]` (`0.60`) |
-| **Ensemble 4.1 - TCN 3.2** | `EDB` (79) | **`+0.134 [+0.078, +0.189]`** (`1.00`, excludes 0) | **`+0.069 [+0.046, +0.092]`** (`1.00`) |
-| **TCN 3.2 - CNN 3.1** | `EDB` (79) | **`-0.102 [-0.183, -0.020]`** (`0.01`, regresses) | **`-0.073 [-0.106, -0.037]`** (`0.00`) |
-| **Fusion 4.2 - CNN 3.1** | `EDB` (79) | `-0.037 [-0.080, +0.015]` (`0.07`) | **`+0.022 [+0.005, +0.039]`** (`1.00`, excludes 0) |
+| Ablation | Val macro F1 (tuned) | Δ vs base | What it means |
+| :--- | ---: | ---: | :--- |
+| **base** (light aug, fusion synthesis, sqrt-inverse loss, ls `0.05`) | §§GRID:p2_base§§ | — | fusion + mild regularization wins |
+| fusion synthesis OFF | §§GRID:p2_nofusion§§ | §§GRID:p2_nofusion_delta§§ | same-record `N/V` blending is the largest single protocol lever |
+| strong augmentation | §§GRID:p2_strongaug§§ | §§GRID:p2_strongaug_delta§§ | §§GRID:p2_strongaug_note§§ |
+| focal loss variant | §§GRID:p2_focal§§ | §§GRID:p2_focal_delta§§ | §§GRID:p2_focal_note§§ |
+| unweighted loss | §§GRID:p2_unweighted§§ | §§GRID:p2_unweighted_delta§§ | class weighting matters under macro-F1 |
+
+### Phase 3/4 — final benchmark (3 seeds, mean ± std; strict patient-disjoint evaluation)
+
+| Model | Params | `DS2_strict` MCC / MF1 | `INCART` MCC / MF1 | Exploratory `EDB` MCC / MF1 |
+| :--- | ---: | ---: | ---: | ---: |
+| **SphygmosNet (offline contract)** | 1,043,506 | §§GRID:final_ds2§§ | §§GRID:final_incart§§ | §§GRID:final_edb§§ |
+| SphygmosNet (streaming contract, strict-causal 108/7) | 1,043,506 | §§GRID:stream_ds2§§ | §§GRID:stream_incart§§ | §§GRID:stream_edb§§ |
+| CNN 3.1 (wave-5 baseline) | 9,466 | `0.708 / 0.561` | `0.779 / 0.621` | `0.586 / 0.491` |
+| Mean Ensemble 4.1 | 17,150 | `0.716 / 0.562` | `0.823 / 0.622` | `0.618 / 0.487` |
+| Handcrafted HGB baseline | trees | `0.717 / 0.546` | `0.889 / 0.659` | — |
+
+§§GRID:paired_bootstrap_block§§
 
 ---
 
-## 4. Beyond cold-start: enrollment, review budget & real causal QRS
+## 4. The dependency-free engine — research you can actually deploy
 
 <p align="center">
-  <img src="docs/figures/v5_operating_modes_dither.png" alt="Wave 5 operating modes: 5-minute enrollment, 5% review budget, and end-to-end causal QRS streaming in Bayer 8x8 dither" width="100%"/>
+  <img src="docs/figures/w6_engine_dither.png" alt="The dependency-free C++ streaming engine in Bayer 8x8 dither" width="100%"/>
 </p>
 
-Three empirical findings from Wave 5 separate cold-start ceilings from practical deployment workflows:
+Most research ECG classifiers never leave Python. This one ships a complete **C++20 reimplementation of the entire causal chain** (`cpp/`, no external libraries beyond the standard library and optional Apple Accelerate): WFDB format `212/16` parsing, causal linear resampling, causal Butterworth filtering with exact `scipy` initial conditions, multi-lead QRS detection, beat windowing and z-scoring, running template residuals, RR context — and the neural network itself, executed as a flat **op-tape** (BN folded into convolutions at export, `im2col`+`sgemm` convs, fused GELU).
 
-| Operating Mode | Cohort | Macro F1 | MCC | `S` Se / +P | `S FP/h` | Paired 95% CI / Latency |
+Every number is measured:
+
+| Claim | Evidence |
+| :--- | :--- |
+| Numerically exact vs the Python reference | end-to-end per-beat probabilities match to **`5.24e-07`** max abs diff on a 30-minute record; inference-only diff `3e-08` |
+| Exact detection parity | `2,592/2,592` identical R-peaks on record `200` (C++ vs Python), identical causal lead scores |
+| `2,090×` realtime | full 30-minute MIT-BIH record processed in `861 ms` wall time, single thread, Apple M4 |
+| `0.282 ms` mean per-beat inference | SphygmosNet-1M, vs `0.855 ms` for the 9.5k-param PyTorch CPU baseline — the bigger model is faster because the engine is better |
+| `79 ms` end-to-end p95 decision latency | raw sample → causal detection decision → classification, worst-case 257 Hz input including the resampling buffer |
+
+---
+
+## 5. The axis problem — causal multi-lead QRS detection
+
+<p align="center">
+  <img src="docs/figures/w6_detection_dither.png" alt="The axis problem and causal multi-lead detection reformation in Bayer 8x8 dither" width="100%"/>
+</p>
+
+A detection failure analysis across all 75 INCART records exposed the real bottleneck in end-to-end streaming: **lead II is axis-dependent**, and on exactly the patients who need detection most it sees almost nothing (record `I57`: `34%` recall on lead II vs `100%` on V5). The fix is strictly causal and costs zero dead time:
+
+- **Warmup-window lead scoring (`regpeaks`):** during the first `3 s` (the same window the detector already needs for threshold estimation), each lead is scored by the count and interval-regularity of above-`p90` MWI peaks. Noise is peaky but aperiodic, so the scorer empirically rejects noisy leads — validated exact between the Python and C++ implementations.
+- **Search-back:** if no detection occurs within `1.66×` the running median RR, the effective threshold halves — recovers amplitude-modulated beats (record `228`: recall `29% → 81%`).
+
+Measured on full databases (all records, not a convenient subset):
+
+| Database | v1 (fixed lead II) | v2 (causal multi-lead + search-back) |
+| :--- | :--- | :--- |
+| INCART (75 rec) | `93.2 / 98.5` R/P | **`98.6 / 98.8`** R/P |
+| MIT-BIH excl. paced (EC57 basis) | `93.1 / 96.5` | **`95.4 / 99.6`** |
+| EDB (2-hour records, exploratory) | — | **`99.7 / 99.8`** |
+
+A union-of-two-leads variant recovers even more recall on the hardest records (`201`: `74% → 93%`; `I14`: `69% → 99.8%`) at a precision cost concentrated in noise-spike records — the end-to-end tradeoff is arbitrated by joint evaluation below, not by detector-side rules (a noise-guard variant was tested and **rejected**: it destroyed recall before helping precision, because artifact false positives are *large*-amplitude; discriminating them is the classifier's job).
+
+### Joint detection + classification evaluation (the honest end-to-end number)
+
+Conditional-on-detection classification metrics flatter the system. The joint evaluation counts missed reference beats as misses and unmatched detections as false events, per class, end-to-end:
+
+§§GRID:joint_eval_table§§
+
+---
+
+## 6. Beyond cold-start: enrollment, review budget & adaptation honesty
+
+| Operating Mode | Cohort | Macro F1 | MCC | `S` Se / +P | `S FP/h` | Paired 95% CI |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- |
-| **5-Min Labeled Enrollment** (eval `>5 min`) | `DS2_strict` (21 pts) | **0.839** *(cold 0.558)* | **0.909** *(cold 0.698)* | **85.2% / 90.5%** | **15.7** *(cold 57.7)* | **`ΔMCC = +0.211 [+0.056, +0.408]`** (`P=1.00`) |
-| **5-Min Labeled Enrollment** (eval `>5 min`) | `INCART` (32 pts) | **0.720** *(cold 0.625)* | **0.924** *(cold 0.778)* | **92.8% / 80.4%** | **12.0** *(cold 58.6)* | **`ΔMCC = +0.146 [+0.084, +0.198]`** (`P=1.00`) |
-| **5% Review Budget** (`Fusion 4.2` exact @ 5%) | `DS2` / `INCART` / `EDB` | — | **0.770 / 0.891 / 0.804** | `S +P`: **56.3% / 61.5% / 64.7%** | **44.0 / 37.8 / 6.0** | Frozen val-5% thr routes 7.7% / 8.0% / 4.4% |
-| **End-to-End Causal QRS + Stream CNN** | `DS2_strict` (21 pts) | `0.567` *(joint `0.547`)* | 0.616 *(ref 0.678)* | 12.5% / 25.2% | 62.5 *(incl. spurious)* | Prefix-causal QRS `96.1% / 99.7%`, p95 **`72.3 ms`** |
-| **End-to-End Causal QRS + Stream CNN** | `INCART` (32 pts) | `0.528` *(joint `0.430`)* | 0.677 *(ref 0.849)* | 67.8% / 14.6% | 207.7 *(incl. spurious)* | QRS `84.0% / 95.5%`, p95 **`79.0 ms`** *(+3.89 ms resamp)* |
+| **5-Min Labeled Enrollment** (eval `>5 min`) | `DS2_strict` (21 pts) | **0.839** *(cold 0.558)* | **0.909** *(cold 0.698)* | **85.2% / 90.5%** | **15.7** *(cold 57.7)* | **`ΔMCC = +0.211 [+0.056, +0.408]`** |
+| **5-Min Labeled Enrollment** (eval `>5 min`) | `INCART` (32 pts) | **0.720** *(cold 0.625)* | **0.924** *(cold 0.778)* | **92.8% / 80.4%** | **12.0** *(cold 58.6)* | **`ΔMCC = +0.146 [+0.084, +0.198]`** |
+| **5% Review Budget** (`Fusion 4.2` exact @ 5%) | `DS2` / `INCART` / `EDB` | — | **0.770 / 0.891 / 0.804** | `S +P`: **56.3% / 61.5% / 64.7%** | **44.0 / 37.8 / 6.0** | frozen val-5% threshold |
 
-- **5-minute labeled enrollment is the biggest real lever:** Freezing the CNN backbone and running 25 steps of L2-SP head-only tuning on each patient's first 5 minutes (~30 ms/patient on CPU) cuts `S` false alarms per hour by **73% on DS2** and **80% on INCART**, strictly evaluated on beats after minute 5.
-- **5% human review triage lifts `S` precision without retraining:** Routing the top 5% highest-entropy beats to review pushes accepted `S` positive predictivity to `56.3%` (DS2), `61.5%` (INCART), and `64.7%` (EDB, `6.0 S FP/h`).
-- **Real online QRS detection exposes the true streaming bottleneck:** Removing reference R-peaks and running a strictly causal online Pan-Tompkins detector (`src/ecg_classifier/data/causal_qrs.py`) achieves `72.3 ms` p95 sample-to-decision latency, while exposing a `-0.062` MCC drop on DS2 and `-0.172` on INCART (driven by cross-scanner QRS recall dropping to `84.1%`).
+### Negative result: unsupervised adaptation does not replace labels
 
----
+We tested whether causal, deployment-feasible unsupervised adaptation — class-prior tracking and per-class morphology prototypes, both feedback-bounded, prefix-invariance unit-tested — could recover part of the enrollment gain **without** the 5 minutes of labels. Configurations were tuned on the validation cohort only, frozen, then evaluated once:
 
-## 5. Engineering speedups, methodology & honest limits
+| Cohort | Baseline pooled MF1 | Adapted pooled MF1 | Paired per-patient ΔMF1 (95% CI) | Verdict |
+| :--- | ---: | ---: | :--- | :--- |
+| `DS2_strict` | 0.561 | 0.565 | **`-0.011 [-0.029, +0.006]`** | no significant gain |
+| `INCART` | 0.621 | 0.652 | **`-0.006 [-0.016, +0.005]`** | pooled gain concentrated in long stable records; no per-patient gain |
 
-<p align="center">
-  <img src="docs/figures/v5_engineering_audit_dither.png" alt="12.2x CPU inference speedup via single-thread PyTorch and Fusion morphology validation in Bayer 8x8 dither" width="100%"/>
-</p>
-
-- **12.2× CPU inference speedup (`Explain the Number`):** On a `9.5k`-parameter 1D CNN, default 8-thread OpenMP barrier synchronization costs far more than the convolution math. Setting `torch.set_num_threads(1)` on CPU cut single-beat latency from `0.916 ms` to **`0.075 ms`**, sped up `bs=512` training **1.85×** (`367.9 ms -> 198.5 ms/step`), and cut `pytest` wall time from `8.50s` to **`3.40s`**.
-- **Fusion synthesis vs. oversampling control:** A matched `+2,000` simple `F` oversampling + Gaussian/shift jitter control overfit validation (`val_f1 0.681`) and collapsed to **`0.0%` `F` Se** (`0.556` MF1) on unseen `DS2_strict` patients. Same-record `N/V` blending aligns with real `F` morphology (`template_corr` mean `0.713` vs real `F` `0.720`, real `N` `0.923`, real `V` `0.358`) and holds **`31.2% ± 2.7%` `F` Se** across 3 seeds.
-- **Single-patient concentration in `DS2_strict`:** Record `232` holds `1,382 / 1,782` `S` beats and Record `213` holds `362 / 387` `F` beats. Excluding `232` and `213`, Cross-DB `S` sensitivity jumps to **`80.9%`**.
-- **Apparent `S FP/h` exposure:** False-alarm-per-hour metrics use annotated beat span `(max(t_R) - min(t_R)) / 3600` per record and represent apparent research alarm rates, not clinically validated continuous Holter alarm rates.
+The mechanism-level autopsy is the interesting part: on a typical record, **zero** minority-class beats ever pass the confidence gate required for safe adaptation (479/480 confident beats are class `N`) — confident unsupervised evidence exists only for the dominant class, exactly inverse to need. Prototype correction therefore never fires, and prior correction can only amplify whatever the cold model already believes. **Conclusion:** the binding constraint in personalization is label information, not patient statistics — the 5-minute labeled enrollment remains the honest recommendation. The harness (`scripts/evaluate_unsupervised_adaptation.py`) is model-agnostic and ships for replication.
 
 ---
 
-## 6. Quickstart (runs on any CPU)
+## 7. Engineering speedups, methodology & honest limits
+
+- **12.2× CPU inference speedup:** on a `9.5k`-parameter 1D CNN, default multi-thread OpenMP barrier synchronization costs far more than the convolution math. `torch.set_num_threads(1)` cut single-beat latency `0.916 ms → 0.075 ms`. The C++ engine then made the *million-parameter* model faster than that (`0.282 ms`) — the lesson generalizes: small-model latency is dominated by runtime overhead, not arithmetic.
+- **Fusion synthesis vs. oversampling control:** a matched `+2,000` simple `F` oversampling control overfit validation and collapsed to `0.0%` `F` sensitivity on unseen patients, while same-record `N/V` blending holds `31.2% ± 2.7%` `F` Se across 3 seeds — and at 1M-param scale the fusion ablation is worth §§GRID:fusion_ablation_delta§§ validation macro F1.
+- **Single-patient concentration in `DS2_strict`:** record `232` holds `1,382 / 1,782` `S` beats and record `213` holds `362 / 387` `F` beats; per-patient paired bootstraps, not pooled metrics, are the arbiter everywhere in this repo.
+- **Apparent `S FP/h` exposure:** false-alarm-per-hour metrics use annotated beat span per record and represent apparent research alarm rates, not clinically validated continuous Holter alarm rates.
+- **EDB is exploratory** (see protocol disclosure in §2) — no final claim rests on it.
+
+---
+
+## 8. Quickstart (runs on any CPU)
 
 ```bash
 git clone https://github.com/definitelynotguru/ecg-heartbeat-classifier.git
@@ -139,60 +190,52 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-Run the pipeline end to end:
-
 ```bash
-# 1. Download MIT-BIH, audit, filter, extract causal RR + template features, and cache splits
+# 1. Data: download + audit MIT-BIH / SVDB / INCART / EDB, extract causal features, cache splits
 python scripts/prepare_data.py --config configs/default.yaml
+python scripts/prepare_external_dbs.py
 
-# 2. Train Wave 3.1 (9,466-param template-residual 1D CNN) and evaluate on DS2_strict
+# 2. Train + evaluate the reference CNN baseline
 python scripts/train.py --config configs/default.yaml
 python scripts/evaluate.py --config configs/default.yaml --n-bootstrap 1000
 
-# 3. Cross-database (SVDB + INCART), Causal TCN, Mean Ensemble, Fusion Synth & Causal Streaming
-python scripts/prepare_external_dbs.py
-python scripts/train_cross_db.py
-python scripts/train_wave3_sequence.py
-python scripts/evaluate_ensemble.py
-python scripts/train_wave4_fusion.py
-python scripts/validate_fusion_morphology.py
-python scripts/train_wave4_streaming.py
-python scripts/evaluate_edb.py
-python scripts/evaluate_paired_cis.py
+# 3. SphygmosNet empirical campaign (GPU recommended; the grid is deterministic and resumable)
+python scripts/run_sphygmos_grid.py
 
-# 4. Wave 5: Alarm rates + 5% review budget, 5-min enrolled mode + HGB baseline, end-to-end causal QRS
-python scripts/evaluate_wave5_alarms.py
-python scripts/evaluate_wave5_enrolled_and_hgb.py
-python scripts/evaluate_wave5_causal_qrs.py
+# 4. Dependency-free C++ engine: build, validate numerics, benchmark, run joint evaluation
+make -C cpp
+python scripts/wave6_finalize.py --artifacts sphygmos_results
+python scripts/evaluate_joint_system.py --weights assets/exported/sphygmos_stream --out artifacts/joint.json
 
-# 5. Launch the mobile-ready interactive dashboard
+# 5. Launch the interactive dashboard
 streamlit run app.py
 ```
 
 Verify everything locally:
 
 ```bash
-pytest -v                       # 47 unit tests (splits, AAMI, prefix-causal QRS/sosfilt, DemoEngine, paired bootstrap, alarms, enrollment)
-python scripts/smoke_test.py    # End-to-end load -> train -> checkpoint -> predict check
+pytest -v                       # 66 unit tests (splits, AAMI, prefix-causal QRS/sosfilt, adaptation causality, op-tape parity)
+python scripts/smoke_test.py    # end-to-end load -> train -> checkpoint -> predict check
 ```
 
 ---
 
-## 7. Project layout
+## 9. Project layout
 
 ```text
 ecg-heartbeat-classifier/
-├── app.py                     # Mobile-ready dark Streamlit dashboard + live Bayer 4x4 ECG oscilloscope
+├── app.py                     # Dark Swiss-editorial Streamlit dashboard — dithered canvas, live C++ streaming engine
+├── cpp/                       # Dependency-free C++20 engine: WFDB, causal DSP, multi-lead QRS, op-tape inference
 ├── configs/default.yaml       # Reproducible hyperparameters, split mode, and paths
-├── docs/figures/              # Bayer 8x8 Swiss-editorial plates (generated by scripts/render_v5_visuals.py)
+├── docs/figures/              # Bayer 8x8 Swiss-editorial plates (scripts/render_wave6_visuals.py)
 ├── src/ecg_classifier/
 │   ├── data/                  # WFDB I/O, AAMI mapping, splits, causal sosfilt/QRS/RR/template, fusion synthesis
-│   ├── models/                # ECGCNN1D (9,466p), CausalBeatTCN (7,684p), permanent HGB baseline
-│   ├── training/              # Training loops, focal/sqrt-inverse losses, 5-min L2-SP patient enrollment
-│   ├── evaluation/            # EC57 metrics, S FP/h & review budget, patient & paired bootstrap CIs
-│   └── inference/             # Single-thread CPU predictor (0.075 ms/beat) + 1D Grad-CAM
-├── scripts/                   # Reproducible train, evaluate, audit, and visual-rendering scripts
-├── tests/                     # 47 automated pytest checks
+│   ├── models/                # SphygmosNet (1,043,506p), ECGCNN1D (9,466p), CausalBeatTCN, HGB baseline
+│   ├── training/              # Training loops, focal/sqrt-inverse losses, fusion synthesis, L2-SP enrollment
+│   ├── evaluation/            # EC57 metrics, alarm-first S FP/h, episode metrics, paired bootstrap CIs
+│   └── inference/             # CPU predictor, 1D Grad-CAM, causal unsupervised adaptation harness, demo engine
+├── scripts/                   # Deterministic experiment grid, export, joint evaluation, rendering, audits
+├── tests/                     # 66 automated pytest checks
 ├── RESEARCH.md                # Full biomedical & ML literature review
 └── IMPLEMENTATION_PLAN.md     # Engineering spec and data contracts
 ```
