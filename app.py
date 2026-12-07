@@ -9,11 +9,18 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from ecg_classifier.inference.demo_engine import BeatDiagnosis, DemoEngine, QRSStripDiagnosis
+from ecg_classifier.inference.demo_engine import (
+    BeatDiagnosis,
+    DemoEngine,
+    QRSStripDiagnosis,
+    StreamingEngineRun,
+    run_cpp_streaming_engine,
+)
 
 st.set_page_config(
     page_title="ECG Heartbeat Classifier · v5",
@@ -385,6 +392,122 @@ def render_qrs_strip_canvas(qrs: QRSStripDiagnosis) -> None:
     components.html(html, height=286, scrolling=False)
 
 
+CLASS_COLORS = {0: "#6BA68E", 1: "#D49A4A", 2: "#C4574E", 3: "#9A7BC4"}
+CLASS_LETTERS = ["N", "S", "V", "F"]
+
+
+@st.cache_resource(show_spinner=False)
+def get_streaming_run(weights_path: str) -> StreamingEngineRun | None:
+    wp = Path(weights_path)
+    if not (wp.parent / (wp.name + ".bin")).exists():
+        return None
+    return run_cpp_streaming_engine(
+        Path("assets/demo_bundle.npz"),
+        wp,
+        Path("."),
+    )
+
+
+def render_streaming_engine_canvas(run: StreamingEngineRun, center_sec: float, window_sec: float = 20.0) -> None:
+    """Full-resolution canvas window of the C++ engine output: class-colored detections vs reference."""
+    fs = run.fs
+    c0 = max(0, int(center_sec * fs - window_sec * fs / 2))
+    c1 = min(len(run.signal_mv), c0 + int(window_sec * fs))
+    sig = run.signal_mv[c0:c1, 0]  # lead MLII view
+    step = max(1, len(sig) // 1800)
+    sig_ds = sig[::step]
+
+    in_win_det = [(int(p) - c0, int(run.pred_classes[i])) for i, p in enumerate(run.r_peaks) if c0 <= int(p) < c1]
+    in_win_ref = [(int(p) - c0, int(run.ref_labels[i])) for i, p in enumerate(run.ref_peaks) if c0 <= int(p) < c1]
+
+    payload = json.dumps(
+        {
+            "sig": [round(float(v), 4) for v in sig_ds],
+            "step": step,
+            "winLen": int(c1 - c0),
+            "det": in_win_det,
+            "ref": in_win_ref,
+            "colors": [CLASS_COLORS[i] for i in range(4)],
+            "letters": CLASS_LETTERS,
+        }
+    )
+    html = f"""
+    <div style="background:#111417;border:1px solid #242A31;border-radius:6px;padding:10px;">
+      <canvas id="streamCanvas" style="width:100%;height:300px;display:block;"></canvas>
+    </div>
+    <script>
+    (function() {{
+      const D = {payload};
+      const canvas = document.getElementById('streamCanvas');
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = canvas.getBoundingClientRect();
+      const W = Math.max(rect.width, 640), H = 300;
+      canvas.width = W * dpr; canvas.height = H * dpr;
+      const ctx = canvas.getContext('2d');
+      ctx.scale(dpr, dpr);
+      ctx.fillStyle = '#0B0D0F';
+      ctx.fillRect(0, 0, W, H);
+      const padL = 36, padR = 14, padT = 30, padB = 24;
+      const cw = W - padL - padR, ch = H - padT - padB;
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+      for (let s2 = 0; s2 <= 20; s2 += 2) {{
+        const x = padL + (s2 / 20) * cw;
+        ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + ch); ctx.stroke();
+        ctx.fillStyle = '#6A7178';
+        ctx.font = '400 9.5px "IBM Plex Mono", monospace';
+        ctx.fillText('+' + s2 + 's', x - 8, H - 6);
+      }}
+
+      const mn = Math.min(...D.sig), mx = Math.max(...D.sig);
+      const mapY = (v) => padT + ch - 14 - ((v - mn) / Math.max(mx - mn, 1e-6)) * (ch - 28);
+      const mapX = (sampleInWin) => padL + (sampleInWin / D.winLen) * cw;
+
+      ctx.beginPath();
+      for (let i = 0; i < D.sig.length; i++) {{
+        const x = mapX(i * D.step);
+        const y = mapY(D.sig[i]);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }}
+      ctx.strokeStyle = '#5B7C99';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // reference beats: top ticks in slate
+      D.ref.forEach(([p, cls]) => {{
+        const x = mapX(p);
+        ctx.strokeStyle = 'rgba(123,158,196,0.5)';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + 10); ctx.stroke();
+      }});
+
+      // C++ engine detections: class-colored markers + letter
+      ctx.textAlign = 'center';
+      D.det.forEach(([p, cls]) => {{
+        const x = mapX(p);
+        const col = D.colors[cls];
+        ctx.fillStyle = col;
+        ctx.fillRect(x - 1.5, padT + ch - 22, 3, 22);
+        ctx.font = '600 9px "IBM Plex Mono", monospace';
+        ctx.fillText(D.letters[cls], x, padT + ch - 26);
+      }});
+
+      ctx.textAlign = 'left';
+      ctx.font = '500 11px "IBM Plex Mono", monospace';
+      ctx.fillStyle = '#EAE7DF';
+      ctx.fillText('DEPENDENCY-FREE C++ CAUSAL STREAMING ENGINE — CLASS-COLORED DETECTIONS', padL, 18);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#6BA68E'; ctx.fillText('N', W - padR - 96, 18);
+      ctx.fillStyle = '#D49A4A'; ctx.fillText('S', W - padR - 72, 18);
+      ctx.fillStyle = '#C4574E'; ctx.fillText('V', W - padR - 48, 18);
+      ctx.fillStyle = '#9A7BC4'; ctx.fillText('F', W - padR - 24, 18);
+      ctx.fillStyle = '#6A7178'; ctx.fillText('·', W - padR - 10, 18);
+    }})();
+    </script>
+    """
+    components.html(html, height=326, scrolling=False)
+
+
 def main() -> None:
     st.markdown(DITHERCN_CSS, unsafe_allow_html=True)
     engine = get_engine()
@@ -416,12 +539,13 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    tab_lab, tab_qrs, tab_modes, tab_plates = st.tabs(
+    tab_lab, tab_qrs, tab_cpp, tab_modes, tab_plates = st.tabs(
         [
             "01 · Live Beat Lab (Real Samples)",
             "02 · Live Causal QRS Strip",
-            "03 · Operating Modes & 5% Review",
-            "04 · Benchmarks & Dither Plates",
+            "03 · C++ Streaming Engine",
+            "04 · Operating Modes & 5% Review",
+            "05 · Benchmarks & Dither Plates",
         ]
     )
 
@@ -506,7 +630,46 @@ def main() -> None:
             "Runs live on raw 360 Hz WFDB signal using strictly causal one-pass sosfilt bandpass + derivative/squaring/MWI + adaptive thresholds."
         )
 
-    # ---- TAB 3: OPERATING MODES & 5% REVIEW BUDGET ----
+    # ---- TAB 3: C++ STREAMING ENGINE ----
+    with tab_cpp:
+        st.markdown("#### Dependency-Free C++ Causal Streaming Engine — Full System, Live In-Browser")
+        run = get_streaming_run("assets/exported/sphygmos_stream")
+        if run is None:
+            st.info(
+                "Exported streaming weights not found at `assets/exported/sphygmos_stream.bin` yet. "
+                "The export step runs automatically when Wave 6 GPU training artifacts land."
+            )
+        else:
+            k1, k2, k3, k4, k5, k6 = st.columns(6)
+            k1.metric("Realtime Factor", f"{run.realtime_factor:,.0f}×")
+            k2.metric("5-min Wall Time", f"{run.wall_ms:.0f} ms")
+            k3.metric("Infer p50 / beat", f"{float(np.percentile(run.infer_ms, 50)):.3f} ms")
+            k4.metric("Beats Classified", f"{run.n_beats}")
+            # detection recall/precision vs reference annotations on the strip
+            det_set = np.asarray(run.r_peaks, dtype=np.int64)
+            ref_set = np.asarray(run.ref_peaks, dtype=np.int64)
+            matched = 0
+            used = np.zeros(len(det_set), dtype=bool)
+            for rp in ref_set:
+                d = np.abs(det_set - rp)
+                j = int(np.argmin(d)) if len(d) else -1
+                if j >= 0 and d[j] <= 54 and not used[j]:
+                    matched += 1
+                    used[j] = True
+            fp = len(det_set) - matched
+            fn = len(ref_set) - matched
+            k5.metric("Detect R / P", f"{matched/max(matched+fn,1)*100:.1f} / {matched/max(matched+fp,1)*100:.1f}%")
+            k6.metric("Stack", "zero deps")
+
+            st.caption(
+                f"MIT-BIH record {run.record_id}, leads {'/'.join(run.lead_names)} — the exact deployed causal chain: "
+                "resample → causal filters → multi-lead QRS → causal features → SphygmosNet C++ inference. "
+                "Navigate the 5-minute strip with the slider; marker colors are the engine's own classifications, blue top ticks are reference annotations."
+            )
+            center = st.slider("Strip position (seconds)", 10, int(run.duration_sec) - 10, 60, 1)
+            render_streaming_engine_canvas(run, float(center))
+
+    # ---- TAB 4: OPERATING MODES & 5% REVIEW BUDGET ----
     with tab_modes:
         st.markdown("#### Interactive Human Review-Budget Simulator (Wave 5.1)")
         m_left, m_right = st.columns([1, 2], gap="medium")

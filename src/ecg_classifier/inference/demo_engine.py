@@ -80,6 +80,26 @@ class QRSStripDiagnosis:
     runtime_ms: float
 
 
+@dataclass(frozen=True)
+class StreamingEngineRun:
+    """Output of the dependency-free C++ causal streaming engine on the bundled 5-minute strip."""
+
+    record_id: str
+    lead_names: tuple[str, ...]
+    n_beats: int
+    duration_sec: float
+    signal_mv: np.ndarray  # (n_samples, 2) fp32
+    fs: int
+    r_peaks: np.ndarray
+    pred_classes: np.ndarray
+    probs: np.ndarray
+    infer_ms: np.ndarray
+    ref_peaks: np.ndarray
+    ref_labels: np.ndarray
+    wall_ms: float
+    realtime_factor: float
+
+
 class DemoEngine:
     """Deep module powering the interactive ECG dashboard with <50 ms load time."""
 
@@ -293,3 +313,92 @@ class DemoEngine:
             m: round(pts[lo][m] + t * (pts[hi][m] - pts[lo][m]), 3)
             for m in ("mcc", "s_pp", "s_fph")
         }
+
+
+# --- Wave 6: dependency-free C++ streaming engine integration -------------------------
+
+import hashlib  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+
+CPP_SOURCE_FILES = (
+    "wfdb.cpp", "dsp.cpp", "qrs.cpp", "features.cpp", "sphygmos_runtime.cpp", "sphygmos_stream.cpp",
+)
+
+
+def _cpp_binary_cached(repo_root: Path) -> Path:
+    """Compile sphygmos-stream once per source-hash into the temp dir; reuse afterwards."""
+    cpp = repo_root / "cpp"
+    h = hashlib.sha256()
+    for name in CPP_SOURCE_FILES:
+        h.update((cpp / name).read_bytes())
+    for hdr in ("wfdb.hpp", "dsp.hpp", "qrs.hpp", "features.hpp", "sphygmos_runtime.hpp", "generated_sos.hpp"):
+        h.update((cpp / hdr).read_bytes())
+    key = h.hexdigest()[:16]
+    binary = Path(tempfile.gettempdir()) / f"sphygmos-stream-{key}"
+    if binary.exists():
+        return binary
+    import platform
+
+    cmd = ["c++", "-O3", "-std=c++17", "-I", str(cpp)]
+    if platform.system() == "Darwin":
+        cmd += ["-march=native", "-DSPHYG_USE_ACCELERATE", "-framework", "Accelerate"]
+    cmd += [str(cpp / n) for n in CPP_SOURCE_FILES] + ["-o", str(binary)]
+    subprocess.run(cmd, check=True, capture_output=True, timeout=300)
+    return binary
+
+
+def run_cpp_streaming_engine(
+    bundle_path: Path,
+    weights_prefix: Path,
+    repo_root: Path,
+) -> StreamingEngineRun:
+    """Run the C++ causal streaming engine on the bundled 5-minute strip and structure the output."""
+    import time
+
+    d = np.load(bundle_path, allow_pickle=True)
+    sig_i16 = d["stream_signal_i16"].astype(np.float32) / 1000.0  # (n, 2) mV
+    n_samp, n_leads = sig_i16.shape
+    binary = _cpp_binary_cached(repo_root)
+
+    with tempfile.TemporaryDirectory() as td:
+        raw_path = Path(td) / "strip.f32"
+        sig_i16.astype("<f4").tofile(raw_path)
+        csv_path = Path(td) / "beats.csv"
+        t0 = time.perf_counter()
+        res = subprocess.run(
+            [
+                str(binary), "--weights", str(weights_prefix),
+                "--raw-input", str(raw_path), "--raw-leads", str(n_leads),
+                "--out", str(csv_path), "--quiet",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        if res.returncode != 0:
+            raise RuntimeError(f"C++ streaming engine failed: {res.stderr[-400:]}")
+        rows = [line.split(",") for line in csv_path.read_text().strip().splitlines()[1:]]
+
+    r_peaks = np.asarray([int(r[1]) for r in rows], dtype=np.int64)
+    preds = np.asarray([int(r[4]) for r in rows], dtype=np.int64)
+    probs = np.asarray([[float(v) for v in r[5:9]] for r in rows], dtype=np.float64)
+    infer_ms = np.asarray([float(r[9]) for r in rows], dtype=np.float64)
+    duration_sec = n_samp / 360.0
+    return StreamingEngineRun(
+        record_id=str(d["stream_record"]),
+        lead_names=tuple(str(x) for x in d["stream_lead_names"]),
+        n_beats=len(r_peaks),
+        duration_sec=duration_sec,
+        signal_mv=sig_i16,
+        fs=360,
+        r_peaks=r_peaks,
+        pred_classes=preds,
+        probs=probs,
+        infer_ms=infer_ms,
+        ref_peaks=np.asarray(d["stream_ref_peaks"], dtype=np.int32),
+        ref_labels=np.asarray(d["stream_ref_labels"], dtype=np.int32),
+        wall_ms=wall_ms,
+        realtime_factor=duration_sec / max(wall_ms / 1000.0, 1e-9),
+    )

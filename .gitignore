@@ -25,3 +25,4 @@ venv/
 *.swp
 cpp/sphygmos-cli
 cpp/sphygmos-stream
+assets/exported/

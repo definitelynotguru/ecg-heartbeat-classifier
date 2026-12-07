@@ -9,6 +9,9 @@
 // Usage:
 //   sphygmos-stream --weights <prefix> --record <wfdb_base_path> [--out beats.csv]
 //                   [--ref-peaks peaks.txt] [--max-beats N] [--quiet]
+//   sphygmos-stream --weights <prefix> --raw-input signal.f32 [--raw-fs 360] [--raw-leads 1]
+//                   [--out beats.csv] [--quiet]
+// --raw-input: little-endian fp32 samples, sample-major interleaved for multi-lead.
 //
 // Output CSV columns: beat_idx,r_peak,detect_sample,decision_sample,pred_idx,pN,pS,pV,pF,infer_ms
 // --ref-peaks: text file with one reference peak sample per line (original fs if record fs != 360:
@@ -38,7 +41,9 @@ static std::vector<int64_t> read_peaks_file(const std::string& path) {
 }
 
 int main(int argc, char** argv) {
-    std::string weights, record, out_path, ref_path;
+    std::string weights, record, out_path, ref_path, raw_path;
+    double raw_fs = 360.0;
+    int raw_leads = 1;
     int max_beats = 0;
     bool quiet = false;
     for (int i = 1; i < argc; ++i) {
@@ -52,17 +57,46 @@ int main(int argc, char** argv) {
         else if (a == "--out") out_path = next("--out");
         else if (a == "--ref-peaks") ref_path = next("--ref-peaks");
         else if (a == "--max-beats") max_beats = std::stoi(next("--max-beats"));
+        else if (a == "--raw-input") raw_path = next("--raw-input");
+        else if (a == "--raw-fs") raw_fs = std::stod(next("--raw-fs"));
+        else if (a == "--raw-leads") raw_leads = std::stoi(next("--raw-leads"));
         else if (a == "--quiet") quiet = true;
         else { std::cerr << "unknown arg: " << a << "\n"; return 2; }
     }
-    if (weights.empty() || record.empty()) {
-        std::cerr << "need --weights and --record\n";
+    if (weights.empty() || (record.empty() && raw_path.empty())) {
+        std::cerr << "need --weights and (--record or --raw-input)\n";
         return 2;
     }
 
     try {
-        sphygmos::WfdbRecord rec = sphygmos::read_wfdb_record(record);
-        double orig_fs = rec.fs;
+        sphygmos::WfdbRecord rec;
+        double orig_fs;
+        if (!raw_path.empty()) {
+            std::ifstream rf(raw_path, std::ios::binary | std::ios::ate);
+            if (!rf) throw std::runtime_error("cannot open raw input: " + raw_path);
+            size_t nbytes = static_cast<size_t>(rf.tellg());
+            rf.seekg(0);
+            size_t nvals = nbytes / sizeof(float);
+            if (raw_leads < 1 || nvals % static_cast<size_t>(raw_leads) != 0)
+                throw std::runtime_error("raw input size not divisible by --raw-leads");
+            std::vector<float> buf(nvals);
+            rf.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(nvals * sizeof(float)));
+            int64_t nsamp = static_cast<int64_t>(nvals) / raw_leads;
+            rec.num_signals = raw_leads;
+            rec.fs = raw_fs;
+            rec.num_samples = nsamp;
+            rec.record_name = raw_path;
+            rec.channels.assign(raw_leads, std::vector<float>(nsamp));
+            for (int c = 0; c < raw_leads; ++c) {
+                sphygmos::WfdbSignalSpec spec;
+                spec.name = "raw" + std::to_string(c);
+                rec.signals.push_back(spec);
+                for (int64_t t = 0; t < nsamp; ++t) rec.channels[c][t] = buf[t * raw_leads + c];
+            }
+        } else {
+            rec = sphygmos::read_wfdb_record(record);
+        }
+        orig_fs = rec.fs;
 
         // resample every channel to 360 Hz (no-op for MIT-BIH), build sample-major matrix
         int64_t n_out = 0;

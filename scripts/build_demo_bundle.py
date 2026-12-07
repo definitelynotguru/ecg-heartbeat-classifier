@@ -99,9 +99,33 @@ def main() -> None:
         strip_ref_peaks.append(np.asarray(peaks, dtype=np.int32))
         strip_ref_labels.append(np.asarray(labels, dtype=np.int32))
 
+    # 5-minute two-lead raw strip (Rec 200) for the C++ streaming-engine demo:
+    # stored as int16 milli-mV x1000 (0.001 mV resolution, far below noise floor).
+    stream_rec_id = "200"
+    stream_len = 360 * 300
+    rec = wfdb.rdrecord(str(raw_dir / stream_rec_id))
+    ann = wfdb.rdann(str(raw_dir / stream_rec_id), "atr")
+    sig2 = rec.p_signal[:stream_len, :2].astype(np.float64)
+    sig2 = np.nan_to_num(sig2)
+    stream_i16 = np.clip(np.round(sig2 * 1000.0), -32768, 32767).astype(np.int16)
+    speaks = []
+    slabels = []
+    for smp, sym in zip(ann.sample, ann.symbol):
+        if int(smp) < stream_len:
+            cls = map_symbol_to_aami(str(sym))
+            if cls is not None and cls in AAMI_TO_IDX:
+                speaks.append(int(smp))
+                slabels.append(int(AAMI_TO_IDX[cls]))
+    stream_leads = np.asarray(rec.sig_name[:2])
+
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
         OUT_PATH,
+        stream_signal_i16=stream_i16,
+        stream_ref_peaks=np.asarray(speaks, dtype=np.int32),
+        stream_ref_labels=np.asarray(slabels, dtype=np.int32),
+        stream_lead_names=stream_leads,
+        stream_record=np.asarray(stream_rec_id),
         sample_X=np.stack(sample_X, axis=0),
         sample_aux=np.stack(sample_aux, axis=0),
         sample_y=np.asarray(sample_y, dtype=np.int64),
