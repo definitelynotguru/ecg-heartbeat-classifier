@@ -62,18 +62,28 @@ int main(int argc, char** argv) {
 
     try {
         sphygmos::WfdbRecord rec = sphygmos::read_wfdb_record(record);
-        int ch = sphygmos::select_lead_index(rec);
         double orig_fs = rec.fs;
-        std::vector<double> sig(rec.channels[ch].begin(), rec.channels[ch].end());
 
-        // causal resample to 360 if needed
-        std::vector<double> sig360 = sphygmos::resample_linear(sig, orig_fs, 360.0);
-        int64_t n_out = static_cast<int64_t>(sig360.size());
+        // resample every channel to 360 Hz (no-op for MIT-BIH), build sample-major matrix
+        int64_t n_out = 0;
+        std::vector<std::vector<double>> chans360;
+        for (int c = 0; c < rec.num_signals; ++c) {
+            std::vector<double> sig(rec.channels[c].begin(), rec.channels[c].end());
+            auto r360 = sphygmos::resample_linear(sig, orig_fs, 360.0);
+            n_out = static_cast<int64_t>(r360.size());
+            chans360.push_back(std::move(r360));
+        }
+        std::vector<double> mat(n_out * rec.num_signals);
+        for (int c = 0; c < rec.num_signals; ++c)
+            for (int64_t t = 0; t < n_out; ++t) mat[t * rec.num_signals + c] = chans360[c][t];
 
-        // causal bandpass + QRS detection
+        // causal multi-lead QRS detection (warm-up suppressed lead scoring + search-back)
         auto t0 = std::chrono::steady_clock::now();
-        sphygmos::CausalQRSResult qrs = sphygmos::detect_qrs_causal(sig360, 360);
-        std::vector<double> filt = sphygmos::sosfilt_causal(sig360, SOS_BP_05_40_ORDER4, SOS_BP_NSECTIONS);
+        auto ml = sphygmos::detect_qrs_multilead_causal(mat, n_out, rec.num_signals, 360);
+        sphygmos::CausalQRSResult qrs = ml.qrs;
+        int ch = ml.selected_lead;
+        // classification features use the same causally-selected lead as detection
+        std::vector<double> filt = sphygmos::sosfilt_causal(chans360[ch], SOS_BP_05_40_ORDER4, SOS_BP_NSECTIONS);
         auto t1 = std::chrono::steady_clock::now();
         double dsp_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 

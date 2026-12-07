@@ -19,7 +19,7 @@ import numpy as np
 import torch
 import wfdb
 
-from ecg_classifier.data.causal_qrs import detect_qrs_causal
+from ecg_classifier.data.multilead_qrs import detect_qrs_multilead_causal
 from ecg_classifier.data.preprocessing import causal_bandpass_filter, normalize_window_zscore
 from ecg_classifier.data.streaming import compute_strict_causal_rr_features
 from ecg_classifier.data.template_features import compute_record_template_features
@@ -33,12 +33,16 @@ PRE, POST, WIN = 90, 18, 108
 
 def python_reference(record_path: str, model: SphygmosNet) -> dict[str, np.ndarray]:
     rec = wfdb.rdrecord(record_path)
-    sig = rec.p_signal[:, 0].astype(np.float64)
-    sig = np.nan_to_num(sig)
-    qrs = detect_qrs_causal(sig, fs=360, post_samples=POST)
-    filt = causal_bandpass_filter(sig, fs=360).astype(np.float64)
+    sigs = []
+    for ch in range(rec.p_signal.shape[1]):
+        sigs.append(np.nan_to_num(rec.p_signal[:, ch].astype(np.float64)))
+    mat = np.stack(sigs, axis=1)
+    ml = detect_qrs_multilead_causal(mat, fs=360, post_samples=POST)
+    qrs_r_peaks = ml.r_peaks
+    sel = ml.selected_lead
+    filt = causal_bandpass_filter(mat[:, sel], fs=360).astype(np.float64)
 
-    peaks = qrs.r_peaks
+    peaks = qrs_r_peaks
     valid = [(p - PRE >= 0) and (p + POST <= len(filt)) for p in peaks]
     peaks_v = peaks[np.asarray(valid, dtype=bool)]
 

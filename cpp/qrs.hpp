@@ -40,4 +40,42 @@ MatchResult match_detected_to_reference(
     const std::vector<int64_t>& ref_peaks,
     int tolerance_samples = 54);
 
+// v2: Pan-Tompkins search-back. When no detection fires for 1.66x the running median RR,
+// the effective threshold halves until the next detection. Same prefix-invariance contract.
+CausalQRSResult detect_qrs_causal_v2(
+    const std::vector<double>& raw_signal,
+    int fs = 360,
+    int post_samples = 18,
+    double refractory_ms = 200.0,
+    double mwi_ms = 150.0,
+    double refine_back_ms = 90.0,
+    double warmup_seconds = 1.5,
+    double searchback_rr_factor = 1.66,
+    double searchback_thr_frac = 0.5);
+
+// Regular-peak periodicity score per lead over [0, warmup_seconds). Higher is better.
+// signals: n_samples x n_leads row-major (sample-major: index t*n_leads + ch).
+std::vector<double> lead_quality_scores(
+    const std::vector<double>& signals,
+    int64_t n_samples,
+    int n_leads,
+    int fs = 360,
+    double warmup_seconds = 3.0);
+
+struct MultiLeadQRSResult {
+    CausalQRSResult qrs;
+    int selected_lead = 0;
+    std::vector<double> scores;
+};
+
+// Strictly prefix-causal: lead scoring reads only the warmup window, during which the
+// detector emits zero detections, so detection output is invariant to any prefix cut.
+MultiLeadQRSResult detect_qrs_multilead_causal(
+    const std::vector<double>& signals,
+    int64_t n_samples,
+    int n_leads,
+    int fs = 360,
+    int post_samples = 18,
+    double warmup_seconds = 3.0);
+
 }  // namespace sphygmos
