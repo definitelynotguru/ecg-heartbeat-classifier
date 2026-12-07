@@ -173,7 +173,25 @@ def main() -> int:
             lines.append("")
             deltas = "; ".join(f"{cmap.get(k, k)}: union−single Δ=`{v['delta']:+.3f}`" for k, v in arb.items())
             lines.append(f"*Detection-mode arbitration is empirical, per cohort — {deltas}. Missed reference beats count as misses and unmatched detections as false events in the joint columns.*")
-        subs["GRID:joint_eval_table"] = "\n".join(lines)
+        # episode-based alarm burden (runs of 3+ consecutive ectopic beats = one alarm event)
+        ep_lines = [
+            "",
+            "Episode-based alarm burden (an episode is a run of ≥3 consecutive ectopic beats — the unit a clinician actually responds to):",
+            "",
+            "| Cohort | `S` episode sensitivity | `S` false alarms/h | `V` episode sensitivity | `V` false alarms/h |",
+            "| :--- | ---: | ---: | ---: | ---: |",
+        ]
+        for cohort, label in cmap.items():
+            winner_mode = arb.get(cohort, {}).get("winner", "single")
+            c = je.get(winner_mode, {}).get(cohort)
+            if c is None or "episodes" not in c:
+                continue
+            ep = c["episodes"]
+            ep_lines.append(
+                f"| {label} | {ep['S']['episode_sensitivity']*100:.1f}% | {ep['S']['false_episode_alarms_per_hour']:.1f} | "
+                f"{ep['V']['episode_sensitivity']*100:.1f}% | {ep['V']['false_episode_alarms_per_hour']:.1f} |"
+            )
+        subs["GRID:joint_eval_table"] = "\n".join(lines + ep_lines)
     else:
         subs["GRID:joint_eval_table"] = "*Joint evaluation pending — see `scripts/evaluate_joint_system.py`.*"
 

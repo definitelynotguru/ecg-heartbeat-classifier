@@ -93,7 +93,19 @@ class TapeWriter:
         self.ops.append(f"op se fc1w={n1w} fc1b={n1b} fc2w={n2w} fc2b={n2b}")
 
 
-def export_model(model: SphygmosNet, out_prefix: Path, input_length: int = 256) -> None:
+def export_model(
+    model: SphygmosNet,
+    out_prefix: Path,
+    input_length: int = 256,
+    class_multipliers: np.ndarray | None = None,
+) -> None:
+    """Export to the C++ op-tape format.
+
+    If class_multipliers (validation-tuned, applied post-softmax in training eval) are given,
+    they are baked EXACTLY into the final linear layer as a log-space bias shift:
+    argmax(softmax(z) * m) == argmax(z + log m), so the deployed engine reproduces the
+    benchmarked tuned system bit-for-bit with zero runtime cost.
+    """
     model.eval()
     tw = TapeWriter()
 
@@ -134,6 +146,15 @@ def export_model(model: SphygmosNet, out_prefix: Path, input_length: int = 256) 
     lin1: nn.Linear = model.head[0]
     lin2: nn.Linear = model.head[3]
     tw.linear("head1", lin1, "linear_gelu")
+    if class_multipliers is not None:
+        mult = np.asarray(class_multipliers, dtype=np.float64).reshape(-1)
+        if mult.shape[0] != model.config.num_classes:
+            raise ValueError(f"class_multipliers len {mult.shape[0]} != num_classes {model.config.num_classes}")
+        mult = np.clip(mult, 1e-6, None)
+        log_m = np.log(mult)
+        with torch.no_grad():
+            lin2.bias.add_(torch.from_numpy(log_m.astype(np.float32)).to(lin2.bias.device))
+        print(f"baked class multipliers into final bias: {[round(float(m), 4) for m in class_multipliers]}")
     tw.linear("head2", lin2, "linear")
 
     # write bin + manifest

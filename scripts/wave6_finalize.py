@@ -77,7 +77,22 @@ def find_offline_rows(artifacts: Path) -> dict[str, dict]:
     return {rn: dict(r, phase=ph) for ph, rn, r in _iter_rows(board) if "__offline__" in rn or "__streaming__" not in rn}
 
 
-def export_streaming_checkpoint(ckpt_path: Path, out_prefix: Path) -> None:
+def load_run_multipliers(ckpt_path: Path) -> list[float] | None:
+    """Validation-tuned class multipliers live in the run dir's eval_results.json."""
+    er = ckpt_path.parent / "eval_results.json"
+    if not er.exists():
+        return None
+    try:
+        d = json.loads(er.read_text())
+        mult = d.get("class_multipliers")
+        if mult and len(mult) == 4:
+            return [float(m) for m in mult]
+    except Exception:
+        pass
+    return None
+
+
+def export_streaming_checkpoint(ckpt_path: Path, out_prefix: Path) -> list[float] | None:
     import torch
 
     from ecg_classifier.models.sphygmosnet import SphygmosNet
@@ -89,8 +104,10 @@ def export_streaming_checkpoint(ckpt_path: Path, out_prefix: Path) -> None:
     model.load_state_dict(payload["model_state_dict"])
     model.eval()
     out_prefix.parent.mkdir(parents=True, exist_ok=True)
-    export_model(model, out_prefix, input_length=108)
-    print(f"exported {ckpt_path} -> {out_prefix}.{{bin,txt}}")
+    mult = load_run_multipliers(ckpt_path)
+    export_model(model, out_prefix, input_length=108, class_multipliers=mult)
+    print(f"exported {ckpt_path} -> {out_prefix}.{{bin,txt}} (multipliers={'baked' if mult else 'none'})")
+    return mult
 
 
 def run(cmd: list[str], label: str) -> str:
@@ -129,8 +146,9 @@ def main() -> int:
         ckpt = cands[0]
     print(f"checkpoint: {ckpt}")
     prefix = ROOT / "assets" / "exported" / "sphygmos_stream"
-    export_streaming_checkpoint(ckpt, prefix)
+    mult = export_streaming_checkpoint(ckpt, prefix)
     out["exported_prefix"] = str(prefix)
+    out["class_multipliers_baked"] = mult
 
     # 3. numeric validation on TRAINED weights: torch forward vs cpp cli, random inputs
     print("[finalize] cpp numeric validation on trained weights...", flush=True)
@@ -151,6 +169,8 @@ def main() -> int:
     aux = rng.standard_normal((int(cfg.num_aux),), dtype=np.float32)
     with torch.no_grad():
         ref = model(torch.from_numpy(x)[None], torch.from_numpy(aux)[None])[0].numpy()
+    if mult is not None:
+        ref = ref + np.log(np.clip(np.asarray(mult, dtype=np.float64), 1e-6, None)).astype(np.float32)
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         x.astype("<f4").tofile(td / "x.bin")
