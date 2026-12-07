@@ -27,19 +27,54 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 
+def _extract_cfg(payload: dict):
+    """Checkpoints store the architecture as model_payload['sphygmos_config'] dict."""
+    from ecg_classifier.models.sphygmosnet import SphygmosConfig
+
+    mp = payload.get("model_payload", {})
+    d = mp.get("sphygmos_config") or mp.get("config") or payload.get("config")
+    if isinstance(d, SphygmosConfig):
+        return d
+    if isinstance(d, dict):
+        return SphygmosConfig.from_dict(d)
+    raise KeyError(f"no sphygmos config in checkpoint payload keys={list(payload.keys())}")
+
+
+def _iter_rows(board: dict) -> list[tuple[str, str, dict]]:
+    """Yield (phase, run_name, row) from the phase-grouped leaderboard format."""
+    out = []
+    for phase in ("phase1", "phase2", "phase3", "phase4"):
+        sect = board.get(phase)
+        if isinstance(sect, dict):
+            for run_name, row in sect.items():
+                if isinstance(row, dict):
+                    out.append((phase, run_name, row))
+    return out
+
+
 def find_streaming_winner(artifacts: Path) -> dict:
-    """Pick the streaming-contract run with the best tuned validation macro F1 across seeds."""
-    leaderboard_path = artifacts / "leaderboard.json"
-    board = json.loads(leaderboard_path.read_text())
-    rows = board if isinstance(board, list) else board.get("runs", [])
-    streaming = [r for r in rows if r.get("contract") == "streaming" and r.get("phase") in ("phase4b", "4b", "phase4")]
-    if not streaming:
-        streaming = [r for r in rows if r.get("contract") == "streaming"]
-    if not streaming:
+    """Pick the streaming-contract run with the best tuned validation macro F1.
+
+    Preference order: 70-epoch final-seed streaming runs (phase 4b) > any streaming run.
+    Run names encode the contract: '<variant>__streaming__aug-...__ep70__s42'.
+    """
+    board = json.loads((artifacts / "leaderboard.json").read_text())
+    rows = [(ph, rn, r) for ph, rn, r in _iter_rows(board) if "__streaming__" in rn]
+    if not rows:
         raise RuntimeError("no streaming-contract runs in leaderboard")
+    finals = [t for t in rows if "__ep70__" in t[1]] or rows
     key = "val_macro_f1_tuned"
-    best = max(streaming, key=lambda r: r.get(key, r.get("val_macro_f1", 0.0)))
-    return best
+    best = max(finals, key=lambda t: t[2].get(key, 0.0))
+    out = dict(best[2])
+    out["run_name"] = best[1]
+    out["phase"] = best[0]
+    return out
+
+
+def find_offline_rows(artifacts: Path) -> dict[str, dict]:
+    """All offline-contract rows keyed by run name (for the README benchmark table)."""
+    board = json.loads((artifacts / "leaderboard.json").read_text())
+    return {rn: dict(r, phase=ph) for ph, rn, r in _iter_rows(board) if "__offline__" in rn or "__streaming__" not in rn}
 
 
 def export_streaming_checkpoint(ckpt_path: Path, out_prefix: Path) -> None:
@@ -49,7 +84,7 @@ def export_streaming_checkpoint(ckpt_path: Path, out_prefix: Path) -> None:
     from export_sphygmos import export_model
 
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    cfg = payload["model_payload"]["config"] if "model_payload" in payload else payload.get("config")
+    cfg = _extract_cfg(payload)
     model = SphygmosNet(cfg)
     model.load_state_dict(payload["model_state_dict"])
     model.eval()
@@ -79,8 +114,8 @@ def main() -> int:
 
     # 1. leaderboard summary
     board = json.loads((artifacts / "leaderboard.json").read_text())
-    rows = board if isinstance(board, list) else board.get("runs", [])
-    out["leaderboard"] = rows
+    out["leaderboard"] = board
+    out["offline_rows"] = find_offline_rows(artifacts)
     winner = find_streaming_winner(artifacts)
     out["streaming_winner"] = winner
     print(f"streaming winner: {winner.get('run_name')} valMF1tuned={winner.get('val_macro_f1_tuned', winner.get('val_macro_f1'))}")
@@ -88,9 +123,11 @@ def main() -> int:
     # 2. export streaming checkpoint
     ckpt = artifacts / winner["run_name"] / "best_model.pt"
     if not ckpt.exists():
-        # search recursively
-        cands = list(artifacts.rglob(f"{winner['run_name']}*/best_model.pt")) or list(artifacts.rglob("best_model.pt"))
+        cands = sorted(artifacts.rglob(f"{winner['run_name']}*/best_model.pt")) or sorted(artifacts.rglob("*streaming*/best_model.pt")) or sorted(artifacts.rglob("best_model.pt"))
+        if not cands:
+            raise RuntimeError(f"no checkpoint found for {winner['run_name']}")
         ckpt = cands[0]
+    print(f"checkpoint: {ckpt}")
     prefix = ROOT / "assets" / "exported" / "sphygmos_stream"
     export_streaming_checkpoint(ckpt, prefix)
     out["exported_prefix"] = str(prefix)
@@ -105,7 +142,7 @@ def main() -> int:
     from ecg_classifier.models.sphygmosnet import SphygmosNet
 
     payload = torch.load(ckpt, map_location="cpu", weights_only=False)
-    cfg = payload["model_payload"]["config"] if "model_payload" in payload else payload.get("config")
+    cfg = _extract_cfg(payload)
     model = SphygmosNet(cfg)
     model.load_state_dict(payload["model_state_dict"])
     model.eval()
