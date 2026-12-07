@@ -87,53 +87,60 @@ def main() -> int:
     subs["GRID:p1_control"] = p1f1("control_cnn")
 
     # ---- phase 2 ablation ----
+    # NOTE: there is no separate phase-2 "base" run — the phase-1 canonical row IS the base
+    # configuration (aug-light, fus1, sqrt_inverse, ls0.05). Ablation rows live in phase2.
     p2 = board.get("phase2", {})
-    def p2f1(**match) -> float:
-        for rn, r in p2.items():
-            cond = "__ep40__" in rn
-            if "fusion" in match:
-                cond = cond and f"__fus{match['fusion']}__" in rn
-            if "loss" in match:
-                cond = cond and f"__{match['loss']}__" in rn
-            if "aug" in match:
-                cond = cond and f"__aug-{match['aug']}__" in rn
-            else:
-                cond = cond and "__aug-light__" in rn
-            if cond:
-                return float(r["val_macro_f1_tuned"])
-        raise KeyError(f"no phase2 row matching {match}")
 
-    base = p2f1(fusion=1, loss="sqrt_inverse", aug="light")
-    nofusion = p2f1(fusion=0, loss="sqrt_inverse", aug="light")
+    def find_row(rows: dict[str, dict], *, fusion=None, loss=None, aug=None, ls=None, epochs=40) -> tuple[str, dict]:
+        for rn, r in rows.items():
+            if f"__ep{epochs}__" not in rn:
+                continue
+            if fusion is not None and f"__fus{fusion}__" not in rn:
+                continue
+            if loss is not None and f"__{loss}__" not in rn:
+                continue
+            if aug is not None and f"__aug-{aug}__" not in rn:
+                continue
+            if ls is not None and f"__ls{ls}__" not in rn:
+                continue
+            return rn, r
+        raise KeyError(f"no row matching fusion={fusion} loss={loss} aug={aug} ls={ls}")
+
+    def incart_str(r: dict) -> str:
+        c = r.get("incart") or {}
+        if not c:
+            return "—"
+        return f"`{c['mcc']:.3f} / {c['macro_f1']:.3f}`"
+
+    _, base_row = find_row(p1, fusion=1, loss="sqrt_inverse", aug="light", ls=0.05)
+    base = float(base_row["val_macro_f1_tuned"])
     subs["GRID:p2_base"] = f"**{base:.4f}**"
-    subs["GRID:p2_nofusion"] = f"{nofusion:.4f}"
-    subs["GRID:p2_nofusion_delta"] = f"**{nofusion - base:+.4f}**"
-    subs["GRID:fusion_ablation_delta"] = f"`{base - nofusion:.3f}`"
+    subs["GRID:p2_base_incart"] = incart_str(base_row)
+
+    def ablation(tag: str, rows: dict[str, dict], **match) -> None:
+        try:
+            _, r = find_row(rows, **match)
+        except KeyError:
+            subs[f"GRID:p2_{tag}"] = "—"
+            subs[f"GRID:p2_{tag}_delta"] = "—"
+            subs[f"GRID:p2_{tag}_incart"] = "—"
+            return
+        v = float(r["val_macro_f1_tuned"])
+        subs[f"GRID:p2_{tag}"] = f"{v:.4f}"
+        subs[f"GRID:p2_{tag}_delta"] = f"**{v - base:+.4f}**" if tag == "nofusion" else f"{v - base:+.4f}"
+        subs[f"GRID:p2_{tag}_incart"] = incart_str(r)
+
+    ablation("nofusion", p2, fusion=0, loss="sqrt_inverse", aug="light", ls=0.05)
+    ablation("strongaug", p2, fusion=1, loss="sqrt_inverse", aug="strong", ls=0.05)
+    ablation("focal", p2, fusion=1, loss="focal_sqrt_inverse", aug="light", ls=0.05)
+    ablation("ls0", p2, fusion=1, loss="sqrt_inverse", aug="light", ls=0.0)
+    ablation("noaug", p2, fusion=1, loss="sqrt_inverse", aug="none", ls=0.05)
+    # compatibility slots used in the honest-analysis prose
     try:
-        strong = p2f1(fusion=1, loss="sqrt_inverse", aug="strong")
-        subs["GRID:p2_strongaug"] = f"{strong:.4f}"
-        subs["GRID:p2_strongaug_delta"] = f"{strong - base:+.4f}"
-        subs["GRID:p2_strongaug_note"] = "heavy augmentation regularizes too much" if strong < base else "strong augmentation helps slightly"
+        _, nf = find_row(p2, fusion=0, loss="sqrt_inverse", aug="light", ls=0.05)
+        subs["GRID:fusion_ablation_delta"] = f"`{base - float(nf['val_macro_f1_tuned']):.3f}`"
     except KeyError:
-        subs["GRID:p2_strongaug"] = "—"
-        subs["GRID:p2_strongaug_delta"] = "—"
-        subs["GRID:p2_strongaug_note"] = "not run"
-    try:
-        focal = p2f1(fusion=1, loss="focal_sqrt_inverse", aug="light")
-        subs["GRID:p2_focal"] = f"{focal:.4f}"
-        subs["GRID:p2_focal_delta"] = f"{focal - base:+.4f}"
-        subs["GRID:p2_focal_note"] = "focal weighting does not beat plain sqrt-inverse" if focal < base else "focal helps"
-    except KeyError:
-        subs["GRID:p2_focal"] = "—"
-        subs["GRID:p2_focal_delta"] = "—"
-        subs["GRID:p2_focal_note"] = "not run"
-    try:
-        unw = p2f1(fusion=1, loss="unweighted", aug="light")
-        subs["GRID:p2_unweighted"] = f"{unw:.4f}"
-        subs["GRID:p2_unweighted_delta"] = f"{unw - base:+.4f}"
-    except KeyError:
-        subs["GRID:p2_unweighted"] = "—"
-        subs["GRID:p2_unweighted_delta"] = "—"
+        subs["GRID:fusion_ablation_delta"] = "`—`"
 
     # ---- phase 3/4 final cohort metrics (mean±std across seeds) ----
     off = seed_group(all_rows, "offline")

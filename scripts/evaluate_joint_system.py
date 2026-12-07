@@ -32,6 +32,9 @@ from ecg_classifier.evaluation.episode_metrics import compute_episode_metrics_as
 from ecg_classifier.evaluation.metrics import compute_classification_metrics
 
 AAMI_MAP = {"N": 0, "L": 0, "R": 0, "e": 0, "j": 0, "S": 1, "A": 1, "a": 1, "J": 1, "V": 2, "E": 2, "F": 3}
+
+# WFDB symbols that denote actual heartbeats (vs non-beat markers: + ~ " ! | x s T etc.)
+BEAT_SYMBOLS = frozenset("NLRBAaJSVrFejnE/fQ")
 DS2_RECORDS = "200,201,202,203,205,207,208,209,210,212,213,214,215,217,219,220,221,222,223,228,230,231,232,233,234".split(",")
 CACHE = ROOT / "artifacts" / "detection_cache"
 

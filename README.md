@@ -71,32 +71,42 @@ SphygmosNet was not designed in one shot. It came out of a deterministic experim
 
 | Variant | Params | Val macro F1 (tuned) | Verdict |
 | :--- | ---: | ---: | :--- |
-| **canonical** (widths `64/96/128/160`, depths `2/3/3/2`) | 1,043,506 | §§GRID:p1_canonical§§ | **winner** |
-| widek5 (wider stem kernels) | 1,153,444 | §§GRID:p1_widek5§§ | worse despite more params |
-| deepnarrow (deeper, narrower) | 818,427 | §§GRID:p1_deepnarrow§§ | worst — depth without width starves capacity |
-| control_cnn (the wave-5 `9.5k` architecture) | 9,466 | §§GRID:p1_control§§ | quantifies the capacity gap |
+| **canonical** (widths `64/96/128/160`, depths `2/3/3/2`) | 1,043,506 | **0.7508** | **winner** |
+| widek5 (wider stem kernels) | 1,153,444 | 0.7371 | worse despite more params |
+| deepnarrow (deeper, narrower) | 818,427 | 0.7095 | worst — depth without width starves capacity |
+| control_cnn (the wave-5 `9.5k` architecture) | 9,466 | 0.6551 | quantifies the capacity gap |
 
 ### Phase 2 — protocol ablation on the winning architecture
 
-| Ablation | Val macro F1 (tuned) | Δ vs base | What it means |
-| :--- | ---: | ---: | :--- |
-| **base** (light aug, fusion synthesis, sqrt-inverse loss, ls `0.05`) | §§GRID:p2_base§§ | — | fusion + mild regularization wins |
-| fusion synthesis OFF | §§GRID:p2_nofusion§§ | §§GRID:p2_nofusion_delta§§ | same-record `N/V` blending is the largest single protocol lever |
-| strong augmentation | §§GRID:p2_strongaug§§ | §§GRID:p2_strongaug_delta§§ | §§GRID:p2_strongaug_note§§ |
-| focal loss variant | §§GRID:p2_focal§§ | §§GRID:p2_focal_delta§§ | §§GRID:p2_focal_note§§ |
-| unweighted loss | §§GRID:p2_unweighted§§ | §§GRID:p2_unweighted_delta§§ | class weighting matters under macro-F1 |
+| Ablation | Val macro F1 (tuned) | Δ val | INCART MCC / MF1 (cross-hospital) |
+| :--- | ---: | ---: | ---: |
+| **base** (light aug, fusion synthesis, sqrt-inverse loss, ls `0.05`) | **0.7508** | — | `0.788 / 0.559` |
+| fusion synthesis OFF | 0.6467 | **-0.1041** | `0.872 / 0.626` |
+| strong augmentation | 0.7620 | +0.0112 | `0.837 / 0.591` |
+| focal loss variant | 0.7592 | +0.0084 | `0.772 / 0.556` |
+| label smoothing off (ls `0.05 → 0`) | 0.7484 | -0.0023 | `0.793 / 0.585` |
+| augmentation off | 0.6747 | -0.0761 | `0.828 / 0.584` |
+
+**Read the rightmost column carefully — it is the most important measurement in this repository.** Every ablation that *loses* validation macro F1 (fusion off, ls off, aug off) actually *wins* cross-hospital on INCART. Validation rewards fitting the training hospital's morphology distribution; cross-hospital generalization punishes it. The final configuration (`strong augmentation`) is the one ablation that improves both, which is why it survived — but the inversion above is exactly why this repo refuses to trust small validation margins anywhere else.
 
 ### Phase 3/4 — final benchmark (3 seeds, mean ± std; strict patient-disjoint evaluation)
 
 | Model | Params | `DS2_strict` MCC / MF1 | `INCART` MCC / MF1 | Exploratory `EDB` MCC / MF1 |
 | :--- | ---: | ---: | ---: | ---: |
-| **SphygmosNet (offline contract)** | 1,043,506 | §§GRID:final_ds2§§ | §§GRID:final_incart§§ | §§GRID:final_edb§§ |
-| SphygmosNet (streaming contract, strict-causal 108/7) | 1,043,506 | §§GRID:stream_ds2§§ | §§GRID:stream_incart§§ | §§GRID:stream_edb§§ |
+| **SphygmosNet (offline contract)** | 1,043,506 | **0.720±0.008 / 0.613±0.010** | **0.833±0.041 / 0.608±0.027** | **0.457±0.051 / 0.441±0.029** |
+| SphygmosNet (streaming contract, strict-causal 108/7) | 1,043,506 | **0.709±0.015 / 0.611±0.076** | **0.868±0.035 / 0.662±0.036** | **0.431±0.026 / 0.391±0.008** |
 | CNN 3.1 (wave-5 baseline) | 9,466 | `0.708 / 0.561` | `0.779 / 0.621` | `0.586 / 0.491` |
 | Mean Ensemble 4.1 | 17,150 | `0.716 / 0.562` | `0.823 / 0.622` | `0.618 / 0.487` |
 | Handcrafted HGB baseline | trees | `0.717 / 0.546` | `0.889 / 0.659` | — |
 
-§§GRID:paired_bootstrap_block§§
+**Paired patient bootstrap — does capacity actually generalize?** (SphygmosNet-1M seed-mean minus the `9.5k` control, both raw argmax, identical patient resamples, `1,000` replicates):
+
+| Cohort | Δ macro F1 (95% CI) | Δ MCC (95% CI) | P(SphygmosNet better) |
+| :--- | :--- | :--- | ---: |
+| `DS2_strict` (21 patients) | **+0.104 `[+0.025, +0.150]`** | **+0.142 `[+0.038, +0.236]`** | 0.998 / 1.000 |
+| `INCART` (32 patients, unseen hospital) | **+0.030 `[+0.001, +0.058]`** | **+0.084 `[+0.052, +0.114]`** | 0.976 / 1.000 |
+
+Every interval excludes zero. Capacity was genuinely the binding constraint of the wave-5 architecture — measured, not assumed. Full detail in `artifacts/metrics/wave6_paired_bootstrap.json`.
 
 ---
 
@@ -112,7 +122,7 @@ Every number is measured:
 
 | Claim | Evidence |
 | :--- | :--- |
-| Numerically exact vs the Python reference | end-to-end per-beat probabilities match to **`5.24e-07`** max abs diff on a 30-minute record; inference-only diff `3e-08` |
+| Numerically exact vs the Python reference | end-to-end per-beat probabilities match to **`1.1e-06`** max abs diff on a 30-minute record; inference-only diff `3e-08` |
 | Exact detection parity | `2,592/2,592` identical R-peaks on record `200` (C++ vs Python), identical causal lead scores |
 | `2,090×` realtime | full 30-minute MIT-BIH record processed in `861 ms` wall time, single thread, Apple M4 |
 | `0.282 ms` mean per-beat inference | SphygmosNet-1M, vs `0.855 ms` for the 9.5k-param PyTorch CPU baseline — the bigger model is faster because the engine is better |
@@ -145,7 +155,21 @@ A union-of-two-leads variant recovers even more recall on the hardest records (`
 
 Conditional-on-detection classification metrics flatter the system. The joint evaluation counts missed reference beats as misses and unmatched detections as false events, per class, end-to-end:
 
-§§GRID:joint_eval_table§§
+| Cohort | Detection R/P | Joint event-level macro F1 | Matched-only macro F1 | End-to-end p95 | Detection mode |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| MIT-BIH `DS2` | `99.5 / 95.9` | **0.598** | 0.638 | `78 ms` | union (arbitrated) |
+| INCART | `99.7 / 98.9` | **0.652** | 0.677 | `76 ms` | union (arbitrated) |
+| EDB (exploratory) | `98.6 / 99.4` | **0.372** | 0.395 | `77 ms` | single (arbitrated) |
+
+*Detection-mode arbitration is empirical, per cohort — MIT-BIH `DS2`: union−single Δ=`+0.043`; INCART: union−single Δ=`+0.017`; EDB (exploratory): union−single Δ=`-0.042`. Missed reference beats count as misses and unmatched detections as false events in the joint columns.*
+
+Episode-based alarm burden (an episode is a run of ≥3 consecutive ectopic beats — the unit a clinician actually responds to):
+
+| Cohort | `S` episode sensitivity | `S` false alarms/h | `V` episode sensitivity | `V` false alarms/h |
+| :--- | ---: | ---: | ---: | ---: |
+| MIT-BIH `DS2` | 14.1% | 1.0 | 91.5% | 40.1 |
+| INCART | 18.8% | 2.1 | 60.1% | 11.9 |
+| EDB (exploratory) | 0.0% | 0.9 | 83.0% | 4.8 |
 
 ---
 
@@ -173,7 +197,7 @@ The mechanism-level autopsy is the interesting part: on a typical record, **zero
 ## 7. Engineering speedups, methodology & honest limits
 
 - **12.2× CPU inference speedup:** on a `9.5k`-parameter 1D CNN, default multi-thread OpenMP barrier synchronization costs far more than the convolution math. `torch.set_num_threads(1)` cut single-beat latency `0.916 ms → 0.075 ms`. The C++ engine then made the *million-parameter* model faster than that (`0.282 ms`) — the lesson generalizes: small-model latency is dominated by runtime overhead, not arithmetic.
-- **Fusion synthesis vs. oversampling control:** a matched `+2,000` simple `F` oversampling control overfit validation and collapsed to `0.0%` `F` sensitivity on unseen patients, while same-record `N/V` blending holds `31.2% ± 2.7%` `F` Se across 3 seeds — and at 1M-param scale the fusion ablation is worth §§GRID:fusion_ablation_delta§§ validation macro F1.
+- **Fusion synthesis vs. oversampling control:** a matched `+2,000` simple `F` oversampling control overfit validation and collapsed to `0.0%` `F` sensitivity on unseen patients, while same-record `N/V` blending holds `31.2% ± 2.7%` `F` Se across 3 seeds — and at 1M-param scale the fusion ablation is worth `0.104` validation macro F1.
 - **Single-patient concentration in `DS2_strict`:** record `232` holds `1,382 / 1,782` `S` beats and record `213` holds `362 / 387` `F` beats; per-patient paired bootstraps, not pooled metrics, are the arbiter everywhere in this repo.
 - **Apparent `S FP/h` exposure:** false-alarm-per-hour metrics use annotated beat span per record and represent apparent research alarm rates, not clinically validated continuous Holter alarm rates.
 - **EDB is exploratory** (see protocol disclosure in §2) — no final claim rests on it.

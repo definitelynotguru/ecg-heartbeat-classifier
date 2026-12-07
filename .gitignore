@@ -25,4 +25,4 @@ venv/
 *.swp
 cpp/sphygmos-cli
 cpp/sphygmos-stream
-assets/exported/
+# assets/exported/ — final trained weights ARE committed for reproducibility (wave 6)

@@ -81,15 +81,14 @@ def main() -> int:
     for cohort, label in (("ds2_test", "DS2_strict"), ("incart", "INCART"), ("edb", "EDB")):
         try:
             y_true, sph_pred, subj = seed_mean_pred(artifacts, sphyg_runs, cohort)
-        except FileNotFoundError as e:
-            print(f"skip {cohort}: {e}")
+        except (FileNotFoundError, KeyError) as e:
+            print(f"skip {cohort}: sphygmos arm missing ({e})")
             continue
         try:
             _, ctrl_pred, _ = seed_mean_pred(artifacts, ctrl_runs, cohort)
-        except FileNotFoundError:
-            # single control run fallback
-            d = load_run(artifacts, ctrl_runs[0])
-            ctrl_pred = d[f"{cohort}_y_pred_tuned"].astype(np.int64)
+        except (FileNotFoundError, KeyError) as e:
+            print(f"skip {cohort}: control arm missing ({e})")
+            continue
         if len(ctrl_pred) != len(sph_pred):
             print(f"skip {cohort}: length mismatch {len(ctrl_pred)} vs {len(sph_pred)}")
             continue

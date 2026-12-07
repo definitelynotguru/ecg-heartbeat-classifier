@@ -727,7 +727,7 @@ document.fonts.ready.then(() => {{
   const kpis = [
     ['1,043,506', 'params — dilated residual CNN'],
     ['2,090x', 'realtime — 30 min in 861 ms'],
-    ['5.2e-07', 'numeric parity vs python'],
+    ['1.1e-06', 'numeric parity vs python'],
     ['0.282 ms', 'per-beat inference, 1 thread'],
     ['79 ms', 'end-to-end p95 decision latency'],
     ['98.6/98.8', 'INCART causal detection R/P'],
