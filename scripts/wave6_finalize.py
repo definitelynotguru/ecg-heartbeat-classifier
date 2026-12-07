@@ -1,0 +1,165 @@
+"""Wave 6 finalize: integrate trained SphygmosNet artifacts into the repo end-to-end.
+
+One-command pipeline once the GPU campaign zip lands:
+  1. extract artifacts, read leaderboard, identify winners (offline + streaming contracts)
+  2. export the best streaming checkpoint to C++ format -> assets/exported/sphygmos_stream.{bin,txt}
+  3. validate the C++ runtime numerics on the TRAINED weights (not random init)
+  4. validate end-to-end C++ streaming parity on record 200 vs python reference
+  5. run the full joint system evaluation (mitdb + incartdb) with the trained streaming model
+  6. emit artifacts/wave6_results.json — the single source for README/dashboard/plates
+
+Usage:
+  python scripts/wave6_finalize.py --artifacts /path/to/sphygmos_results/
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+
+def find_streaming_winner(artifacts: Path) -> dict:
+    """Pick the streaming-contract run with the best tuned validation macro F1 across seeds."""
+    leaderboard_path = artifacts / "leaderboard.json"
+    board = json.loads(leaderboard_path.read_text())
+    rows = board if isinstance(board, list) else board.get("runs", [])
+    streaming = [r for r in rows if r.get("contract") == "streaming" and r.get("phase") in ("phase4b", "4b", "phase4")]
+    if not streaming:
+        streaming = [r for r in rows if r.get("contract") == "streaming"]
+    if not streaming:
+        raise RuntimeError("no streaming-contract runs in leaderboard")
+    key = "val_macro_f1_tuned"
+    best = max(streaming, key=lambda r: r.get(key, r.get("val_macro_f1", 0.0)))
+    return best
+
+
+def export_streaming_checkpoint(ckpt_path: Path, out_prefix: Path) -> None:
+    import torch
+
+    from ecg_classifier.models.sphygmosnet import SphygmosNet
+    from export_sphygmos import export_model
+
+    payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    cfg = payload["model_payload"]["config"] if "model_payload" in payload else payload.get("config")
+    model = SphygmosNet(cfg)
+    model.load_state_dict(payload["model_state_dict"])
+    model.eval()
+    out_prefix.parent.mkdir(parents=True, exist_ok=True)
+    export_model(model, out_prefix, input_length=108)
+    print(f"exported {ckpt_path} -> {out_prefix}.{{bin,txt}}")
+
+
+def run(cmd: list[str], label: str) -> str:
+    print(f"[finalize] {label}...", flush=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, cwd=str(ROOT))
+    if res.returncode != 0:
+        print(res.stdout[-1500:])
+        print(res.stderr[-1500:])
+        raise RuntimeError(f"{label} failed")
+    return res.stdout
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--artifacts", required=True, help="dir with leaderboard.json + run subdirs")
+    ap.add_argument("--skip-joint", action="store_true")
+    args = ap.parse_args()
+    artifacts = Path(args.artifacts)
+
+    out: dict = {"artifacts": str(artifacts)}
+
+    # 1. leaderboard summary
+    board = json.loads((artifacts / "leaderboard.json").read_text())
+    rows = board if isinstance(board, list) else board.get("runs", [])
+    out["leaderboard"] = rows
+    winner = find_streaming_winner(artifacts)
+    out["streaming_winner"] = winner
+    print(f"streaming winner: {winner.get('run_name')} valMF1tuned={winner.get('val_macro_f1_tuned', winner.get('val_macro_f1'))}")
+
+    # 2. export streaming checkpoint
+    ckpt = artifacts / winner["run_name"] / "best_model.pt"
+    if not ckpt.exists():
+        # search recursively
+        cands = list(artifacts.rglob(f"{winner['run_name']}*/best_model.pt")) or list(artifacts.rglob("best_model.pt"))
+        ckpt = cands[0]
+    prefix = ROOT / "assets" / "exported" / "sphygmos_stream"
+    export_streaming_checkpoint(ckpt, prefix)
+    out["exported_prefix"] = str(prefix)
+
+    # 3. numeric validation on TRAINED weights: torch forward vs cpp cli, random inputs
+    print("[finalize] cpp numeric validation on trained weights...", flush=True)
+    import platform
+    import tempfile
+
+    import torch
+
+    from ecg_classifier.models.sphygmosnet import SphygmosNet
+
+    payload = torch.load(ckpt, map_location="cpu", weights_only=False)
+    cfg = payload["model_payload"]["config"] if "model_payload" in payload else payload.get("config")
+    model = SphygmosNet(cfg)
+    model.load_state_dict(payload["model_state_dict"])
+    model.eval()
+    rng = np.random.default_rng(7)
+    x = rng.standard_normal((2, 108), dtype=np.float32) * 0.5
+    aux = rng.standard_normal((int(cfg.num_aux),), dtype=np.float32)
+    with torch.no_grad():
+        ref = model(torch.from_numpy(x)[None], torch.from_numpy(aux)[None])[0].numpy()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        x.astype("<f4").tofile(td / "x.bin")
+        aux.astype("<f4").tofile(td / "aux.bin")
+        cli = td / "sphygmos-cli"
+        cmd = ["c++", "-O3", "-std=c++17"]
+        if platform.system() == "Darwin":
+            cmd += ["-march=native", "-DSPHYG_USE_ACCELERATE", "-framework", "Accelerate"]
+        cmd += [str(ROOT / "cpp" / "sphygmos_runtime.cpp"), str(ROOT / "cpp" / "sphygmos_cli.cpp"), "-o", str(cli)]
+        subprocess.run(cmd, check=True, capture_output=True)
+        ref.astype("<f4").tofile(td / "ref.bin")
+        res = subprocess.run(
+            [str(cli), "--weights", str(prefix), "--input", str(td / "x.bin"), "--aux", str(td / "aux.bin"),
+             "--expect", str(td / "ref.bin")],
+            capture_output=True, text=True,
+        )
+        line = [l for l in res.stdout.strip().splitlines() if l.startswith("max_abs_diff=")]
+        diff = float(line[0].split("=")[1]) if line else 1.0
+    out["trained_cpp_max_abs_diff"] = diff
+    print(f"[finalize] trained-weights cpp diff: {diff:.2e}")
+    if diff > 1e-3:
+        raise RuntimeError(f"trained-weight cpp parity FAILED: {diff}")
+
+    # 4. end-to-end streaming parity (uses its own random model; optional but fast)
+    parity = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "validate_cpp_streaming.py")],
+        capture_output=True, text=True, cwd=str(ROOT),
+    )
+    out["streaming_parity"] = "PASSED" if "STREAM VALIDATION PASSED" in parity.stdout else "FAILED"
+
+    # 5. joint system evaluation with trained weights
+    if not args.skip_joint:
+        joint_path = ROOT / "artifacts" / "wave6_joint_eval.json"
+        run(
+            [sys.executable, str(ROOT / "scripts" / "evaluate_joint_system.py"),
+             "--weights", str(prefix), "--out", str(joint_path)],
+            "joint system evaluation (mitdb + incartdb, full C++ system)",
+        )
+        out["joint_eval"] = json.loads(joint_path.read_text())
+
+    (ROOT / "artifacts").mkdir(exist_ok=True)
+    final_path = ROOT / "artifacts" / "wave6_results.json"
+    final_path.write_text(json.dumps(out, indent=2, default=str))
+    print(f"wrote {final_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
