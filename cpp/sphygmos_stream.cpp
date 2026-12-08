@@ -7,7 +7,8 @@
 //   -> causal 32-beat template residual + scalars (3) -> SphygmosNet inference (C++ runtime)
 //
 // Usage:
-//   sphygmos-stream --weights <prefix> --record <wfdb_base_path> [--out beats.csv]
+//   sphygmos-stream --weights <prefix>[,<prefix2>,...] --record <wfdb_base_path> [--out beats.csv]
+//     Multiple comma-separated weight prefixes run as a probability-averaged seed ensemble.
 //                   [--ref-peaks peaks.txt] [--max-beats N] [--quiet]
 //   sphygmos-stream --weights <prefix> --raw-input signal.f32 [--raw-fs 360] [--raw-leads 1]
 //                   [--out beats.csv] [--quiet]
@@ -125,10 +126,24 @@ int main(int argc, char** argv) {
         auto t1 = std::chrono::steady_clock::now();
         double dsp_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-        sphygmos::Runtime rt(weights);
-        if (rt.length() != sphygmos::kStreamWindowLen) {
-            std::cerr << "warning: runtime manifest length=" << rt.length()
-                      << " but streaming window is " << sphygmos::kStreamWindowLen << "\n";
+        // comma-separated weight prefixes -> probability-averaged ensemble
+        std::vector<std::string> prefixes;
+        {
+            std::string cur;
+            for (char c : weights) {
+                if (c == ',') { if (!cur.empty()) prefixes.push_back(cur); cur.clear(); }
+                else cur += c;
+            }
+            if (!cur.empty()) prefixes.push_back(cur);
+        }
+        std::vector<sphygmos::Runtime> runtimes;
+        runtimes.reserve(prefixes.size());
+        for (const auto& p : prefixes) {
+            runtimes.emplace_back(p);
+            if (runtimes.back().length() != sphygmos::kStreamWindowLen) {
+                std::cerr << "warning: runtime manifest length=" << runtimes.back().length()
+                          << " but streaming window is " << sphygmos::kStreamWindowLen << "\n";
+            }
         }
 
         // boundary-valid detected peaks (window must fit): features are computed over this sequence
@@ -180,24 +195,29 @@ int main(int argc, char** argv) {
             };
 
             auto ti0 = std::chrono::steady_clock::now();
-            std::vector<float> logits = rt.forward(x, aux);
+            // probability-averaged ensemble: softmax each member, mean the probabilities
+            double probs[4] = {0.0, 0.0, 0.0, 0.0};
+            for (const auto& rt : runtimes) {
+                std::vector<float> logits = rt.forward(x, aux);
+                float mx = logits[0];
+                for (float v : logits) mx = std::max(mx, v);
+                double denom = 0.0;
+                double member[4];
+                for (int c = 0; c < 4; ++c) {
+                    member[c] = std::exp(static_cast<double>(logits[c]) - mx);
+                    denom += member[c];
+                }
+                for (int c = 0; c < 4; ++c) probs[c] += member[c] / denom;
+            }
             auto ti1 = std::chrono::steady_clock::now();
             double infer_ms = std::chrono::duration<double, std::milli>(ti1 - ti0).count();
             infer_total_ms += infer_ms;
             ++infer_count;
 
-            float mx = logits[0];
-            for (float v : logits) mx = std::max(mx, v);
-            double denom = 0.0;
-            double probs[4];
-            for (int c = 0; c < 4; ++c) {
-                probs[c] = std::exp(static_cast<double>(logits[c]) - mx);
-                denom += probs[c];
-            }
             int pred = 0;
             double best = 0.0;
             for (int c = 0; c < 4; ++c) {
-                probs[c] /= denom;
+                probs[c] /= static_cast<double>(runtimes.size());
                 if (probs[c] > best) { best = probs[c]; pred = c; }
             }
             int64_t orig_i = valid_idx[i];
@@ -210,6 +230,7 @@ int main(int argc, char** argv) {
         if (!quiet) {
             std::cerr << "record=" << rec.record_name << " fs=" << orig_fs << " lead=" << rec.signals[ch].name
                       << " beats_detected=" << qrs.r_peaks.size()
+                      << " ensemble_size=" << runtimes.size()
                       << " dsp_ms=" << dsp_ms
                       << " mean_infer_ms=" << (infer_count ? infer_total_ms / infer_count : 0.0) << "\n";
         }
