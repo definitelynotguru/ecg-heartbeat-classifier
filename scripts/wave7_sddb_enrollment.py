@@ -33,12 +33,20 @@ def summarize(y_true, y_pred, tag):
 
 
 def main() -> int:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--partition", default="data/processed/sddb.npz")
+    ap.add_argument("--checkpoint", default="assets/checkpoints/sphygmos_offline_final.pt")
+    ap.add_argument("--label", default="SDDB")
+    ap.add_argument("--out", default="")
+    args = ap.parse_args()
+
     torch.set_num_threads(4)
-    print("loading sddb partition with per-record eval caps...", flush=True)
+    print(f"loading {args.partition} with per-record eval caps...", flush=True)
     import numpy as np
     from ecg_classifier.data.dataset import BeatPartition
 
-    z = np.load(ROOT / "data/processed/sddb.npz", allow_pickle=True)
+    z = np.load(ROOT / args.partition, allow_pickle=True)
     rec_ids = z["record_ids"]
     r_peaks = z["r_peaks"]
     rng = np.random.default_rng(42)
@@ -62,7 +70,7 @@ def main() -> int:
     )
     print(f"capped partition: {len(part.y)} beats (enrollment windows intact, eval capped at {max_eval_per_record}/record)", flush=True)
 
-    ck = torch.load(ROOT / "assets/checkpoints/sphygmos_offline_final.pt", map_location="cpu", weights_only=False)
+    ck = torch.load(ROOT / args.checkpoint, map_location="cpu", weights_only=False)
     cfg = SphygmosConfig.from_dict(ck["model_payload"]["sphygmos_config"])
     model = SphygmosNet(cfg)
     model.load_state_dict(ck["model_state_dict"])
@@ -75,14 +83,15 @@ def main() -> int:
     print(f"enrolled records: {res['num_enrolled_records']}, eval beats: {len(y_true)}", flush=True)
 
     out = {
-        "cold_start": summarize(y_true, cold, "SDDB cold-start"),
-        "enrolled_5min": summarize(y_true, enr, "SDDB enrolled-5min"),
+        "cold_start": summarize(y_true, cold, f"{args.label} cold-start"),
+        "enrolled_5min": summarize(y_true, enr, f"{args.label} enrolled-5min"),
         "num_enrolled_records": res["num_enrolled_records"],
     }
-    np.savez_compressed(ROOT / "artifacts/metrics/wave7_sddb_enrollment_probs.npz",
+    stem = args.out or "artifacts/metrics/wave7_sddb_enrollment"
+    np.savez_compressed(ROOT / (stem + "_probs.npz"),
                         y_true=y_true, cold_probs=res["cold_probs"], enrolled_probs=res["enrolled_probs"],
                         record_ids=res["record_ids"], r_peaks=res["r_peaks"])
-    path = ROOT / "artifacts/metrics/wave7_sddb_enrollment.json"
+    path = ROOT / (stem + ".json")
     path.write_text(json.dumps(out, indent=2))
     print(f"wrote {path}", flush=True)
     return 0
