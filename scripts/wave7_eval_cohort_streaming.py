@@ -74,7 +74,27 @@ def main() -> int:
         template_scalars=z["template_scalars"][idx].astype(np.float32),
     )
 
-    stream = build_streaming_partition(part)
+    # cache the expensive streaming build: deterministic given partition + contract
+    import hashlib
+    cache_key = hashlib.sha1((str(args.partition) + str(len(part.y))).encode()).hexdigest()[:12]
+    cache_path = Path("artifacts/cache") / f"streaming_{Path(args.partition).stem}_{cache_key}.npz"
+    if cache_path.exists():
+        zc = np.load(cache_path, allow_pickle=True)
+        part = BeatPartition(
+            X=zc["X"], y=zc["y"], record_ids=zc["record_ids"], subject_ids=zc["subject_ids"],
+            r_peaks=zc["r_peaks"], raw_symbols=zc["raw_symbols"], rr_features=zc["rr_features"],
+            template_residuals=zc["template_residuals"], template_scalars=zc["template_scalars"],
+        )
+        stream = part
+    else:
+        stream = build_streaming_partition(part)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(
+            cache_path, X=stream.X, y=stream.y, record_ids=stream.record_ids,
+            subject_ids=stream.subject_ids, r_peaks=stream.r_peaks, raw_symbols=stream.raw_symbols,
+            rr_features=stream.rr_features, template_residuals=stream.template_residuals,
+            template_scalars=stream.template_scalars,
+        )
     keep = np.arange(len(stream.y))
     rng = np.random.default_rng(42)
     if args.max_beats and len(stream.y) > args.max_beats:
