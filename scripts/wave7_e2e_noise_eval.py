@@ -32,7 +32,12 @@ from ecg_classifier.data.causal_qrs import match_detected_to_reference  # noqa: 
 
 AAMI_CLASS_TO_INDEX = {"N": 0, "S": 1, "V": 2, "F": 3}
 BIN = ROOT / "cpp" / "sphygmos-stream"
-WEIGHTS = ROOT / "assets" / "exported" / "sphygmos_stream"
+def _weights_arg() -> str:
+    """3-seed streaming ensemble when all exports exist (the shipped deployment artifact), else single."""
+    seeds = [ROOT / "assets" / "exported" / f"sphygmos_stream_s{s}" for s in (42, 43, 44)]
+    if all((p.parent / (p.name + ".bin")).exists() for p in seeds):
+        return ",".join(str(p) for p in seeds)
+    return str(ROOT / "assets" / "exported" / "sphygmos_stream")
 NOISE_TYPES = ["bw", "em", "ma"]
 
 
@@ -63,7 +68,7 @@ def run_engine(sig: np.ndarray, fs: float, workdir: Path, tag: str) -> np.ndarra
     out_csv = workdir / f"{tag}.csv"
     sig.astype("<f4").tofile(raw_path)
     cmd = [
-        str(BIN), "--weights", str(WEIGHTS), "--raw-input", str(raw_path),
+        str(BIN), "--weights", _weights_arg(), "--raw-input", str(raw_path),
         "--raw-fs", str(int(fs)), "--raw-leads", str(sig.shape[1]), "--out", str(out_csv), "--quiet",
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)

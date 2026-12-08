@@ -443,7 +443,7 @@ def _cpp_binary_cached(repo_root: Path) -> Path:
 
 def run_cpp_streaming_engine(
     bundle_path: Path,
-    weights_prefix: Path,
+    weights_prefix: "Path | str",
     repo_root: Path,
 ) -> StreamingEngineRun:
     """Run the C++ causal streaming engine on the bundled 5-minute strip and structure the output."""
