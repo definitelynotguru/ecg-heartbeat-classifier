@@ -690,7 +690,7 @@ def main() -> None:
 
             st.caption(
                 f"MIT-BIH record {run.record_id}, leads {'/'.join(run.lead_names)} — the exact deployed causal chain: "
-                "resample → causal filters → multi-lead QRS → causal features → 3-seed SphygmosNet ensemble inference in C++. "
+                "resample → causal filters → multi-lead QRS → causal features → 3-seed noise-trained SphygmosNet ensemble inference in C++. "
                 "Navigate the 5-minute strip with the slider; marker colors are the engine's own classifications, blue top ticks are reference annotations."
             )
             center = st.slider("Strip position (seconds)", 10, int(run.duration_sec) - 10, 60, 1)

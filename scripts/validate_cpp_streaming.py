@@ -71,17 +71,29 @@ def python_reference(record_path: str, model: SphygmosNet) -> dict[str, np.ndarr
 
 
 def main() -> int:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--checkpoint", default="", help="optional trained checkpoint to validate instead of random init")
+    args = ap.parse_args()
     WORK.mkdir(parents=True, exist_ok=True)
 
-    # 1. random-init streaming-contract model + export (input length 108, aux 7)
-    torch.manual_seed(0)
-    cfg = SphygmosConfig(num_aux=7)
-    model = SphygmosNet(cfg)
-    for m in model.modules():
-        if isinstance(m, torch.nn.BatchNorm1d):
-            m.running_mean.uniform_(-0.3, 0.3)
-            m.running_var.uniform_(0.5, 1.5)
-    model.eval()
+    if args.checkpoint:
+        ck = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+        cfg = SphygmosConfig.from_dict(ck["model_payload"]["sphygmos_config"])
+        model = SphygmosNet(cfg)
+        model.load_state_dict(ck["model_state_dict"])
+        model.eval()
+        print(f"validating trained checkpoint: {args.checkpoint}")
+    else:
+        # 1. random-init streaming-contract model + export (input length 108, aux 7)
+        torch.manual_seed(0)
+        cfg = SphygmosConfig(num_aux=7)
+        model = SphygmosNet(cfg)
+        for m in model.modules():
+            if isinstance(m, torch.nn.BatchNorm1d):
+                m.running_mean.uniform_(-0.3, 0.3)
+                m.running_var.uniform_(0.5, 1.5)
+        model.eval()
 
     sys.path.insert(0, str(ROOT / "scripts"))
     from export_sphygmos import export_model

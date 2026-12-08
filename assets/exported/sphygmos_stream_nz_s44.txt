@@ -1,0 +1,229 @@
+# sphygmos weights v1
+input: in_channels=2 length=108 num_aux=7 num_classes=4
+tensors: 120
+tensor aux_embed.w shape=24x7 offset=0 count=168
+tensor aux_embed.b shape=24 offset=168 count=24
+tensor stem.w shape=64x2x13 offset=192 count=1664
+tensor stem.b shape=64 offset=1856 count=64
+tensor stage0.down.w shape=48x64x3 offset=1920 count=9216
+tensor stage0.down.b shape=48 offset=11136 count=48
+tensor stage0.b0.c1.w shape=48x48x3 offset=11184 count=6912
+tensor stage0.b0.c1.b shape=48 offset=18096 count=48
+tensor stage0.b0.c2.w shape=48x48x3 offset=18144 count=6912
+tensor stage0.b0.c2.b shape=48 offset=25056 count=48
+tensor stage0.b0.fc1w shape=6x48 offset=25104 count=288
+tensor stage0.b0.fc1b shape=6 offset=25392 count=6
+tensor stage0.b0.fc2w shape=48x6 offset=25398 count=288
+tensor stage0.b0.fc2b shape=48 offset=25686 count=48
+tensor stage0.b1.c1.w shape=48x48x3 offset=25734 count=6912
+tensor stage0.b1.c1.b shape=48 offset=32646 count=48
+tensor stage0.b1.c2.w shape=48x48x3 offset=32694 count=6912
+tensor stage0.b1.c2.b shape=48 offset=39606 count=48
+tensor stage0.b1.fc1w shape=6x48 offset=39654 count=288
+tensor stage0.b1.fc1b shape=6 offset=39942 count=6
+tensor stage0.b1.fc2w shape=48x6 offset=39948 count=288
+tensor stage0.b1.fc2b shape=48 offset=40236 count=48
+tensor stage0.b2.c1.w shape=48x48x3 offset=40284 count=6912
+tensor stage0.b2.c1.b shape=48 offset=47196 count=48
+tensor stage0.b2.c2.w shape=48x48x3 offset=47244 count=6912
+tensor stage0.b2.c2.b shape=48 offset=54156 count=48
+tensor stage0.b2.fc1w shape=6x48 offset=54204 count=288
+tensor stage0.b2.fc1b shape=6 offset=54492 count=6
+tensor stage0.b2.fc2w shape=48x6 offset=54498 count=288
+tensor stage0.b2.fc2b shape=48 offset=54786 count=48
+tensor stage1.down.w shape=72x48x3 offset=54834 count=10368
+tensor stage1.down.b shape=72 offset=65202 count=72
+tensor stage1.b0.c1.w shape=72x72x3 offset=65274 count=15552
+tensor stage1.b0.c1.b shape=72 offset=80826 count=72
+tensor stage1.b0.c2.w shape=72x72x3 offset=80898 count=15552
+tensor stage1.b0.c2.b shape=72 offset=96450 count=72
+tensor stage1.b0.fc1w shape=9x72 offset=96522 count=648
+tensor stage1.b0.fc1b shape=9 offset=97170 count=9
+tensor stage1.b0.fc2w shape=72x9 offset=97179 count=648
+tensor stage1.b0.fc2b shape=72 offset=97827 count=72
+tensor stage1.b1.c1.w shape=72x72x3 offset=97899 count=15552
+tensor stage1.b1.c1.b shape=72 offset=113451 count=72
+tensor stage1.b1.c2.w shape=72x72x3 offset=113523 count=15552
+tensor stage1.b1.c2.b shape=72 offset=129075 count=72
+tensor stage1.b1.fc1w shape=9x72 offset=129147 count=648
+tensor stage1.b1.fc1b shape=9 offset=129795 count=9
+tensor stage1.b1.fc2w shape=72x9 offset=129804 count=648
+tensor stage1.b1.fc2b shape=72 offset=130452 count=72
+tensor stage1.b2.c1.w shape=72x72x3 offset=130524 count=15552
+tensor stage1.b2.c1.b shape=72 offset=146076 count=72
+tensor stage1.b2.c2.w shape=72x72x3 offset=146148 count=15552
+tensor stage1.b2.c2.b shape=72 offset=161700 count=72
+tensor stage1.b2.fc1w shape=9x72 offset=161772 count=648
+tensor stage1.b2.fc1b shape=9 offset=162420 count=9
+tensor stage1.b2.fc2w shape=72x9 offset=162429 count=648
+tensor stage1.b2.fc2b shape=72 offset=163077 count=72
+tensor stage2.down.w shape=96x72x3 offset=163149 count=20736
+tensor stage2.down.b shape=96 offset=183885 count=96
+tensor stage2.b0.c1.w shape=96x96x3 offset=183981 count=27648
+tensor stage2.b0.c1.b shape=96 offset=211629 count=96
+tensor stage2.b0.c2.w shape=96x96x3 offset=211725 count=27648
+tensor stage2.b0.c2.b shape=96 offset=239373 count=96
+tensor stage2.b0.fc1w shape=12x96 offset=239469 count=1152
+tensor stage2.b0.fc1b shape=12 offset=240621 count=12
+tensor stage2.b0.fc2w shape=96x12 offset=240633 count=1152
+tensor stage2.b0.fc2b shape=96 offset=241785 count=96
+tensor stage2.b1.c1.w shape=96x96x3 offset=241881 count=27648
+tensor stage2.b1.c1.b shape=96 offset=269529 count=96
+tensor stage2.b1.c2.w shape=96x96x3 offset=269625 count=27648
+tensor stage2.b1.c2.b shape=96 offset=297273 count=96
+tensor stage2.b1.fc1w shape=12x96 offset=297369 count=1152
+tensor stage2.b1.fc1b shape=12 offset=298521 count=12
+tensor stage2.b1.fc2w shape=96x12 offset=298533 count=1152
+tensor stage2.b1.fc2b shape=96 offset=299685 count=96
+tensor stage2.b2.c1.w shape=96x96x3 offset=299781 count=27648
+tensor stage2.b2.c1.b shape=96 offset=327429 count=96
+tensor stage2.b2.c2.w shape=96x96x3 offset=327525 count=27648
+tensor stage2.b2.c2.b shape=96 offset=355173 count=96
+tensor stage2.b2.fc1w shape=12x96 offset=355269 count=1152
+tensor stage2.b2.fc1b shape=12 offset=356421 count=12
+tensor stage2.b2.fc2w shape=96x12 offset=356433 count=1152
+tensor stage2.b2.fc2b shape=96 offset=357585 count=96
+tensor stage2.b3.c1.w shape=96x96x3 offset=357681 count=27648
+tensor stage2.b3.c1.b shape=96 offset=385329 count=96
+tensor stage2.b3.c2.w shape=96x96x3 offset=385425 count=27648
+tensor stage2.b3.c2.b shape=96 offset=413073 count=96
+tensor stage2.b3.fc1w shape=12x96 offset=413169 count=1152
+tensor stage2.b3.fc1b shape=12 offset=414321 count=12
+tensor stage2.b3.fc2w shape=96x12 offset=414333 count=1152
+tensor stage2.b3.fc2b shape=96 offset=415485 count=96
+tensor stage3.down.w shape=128x96x3 offset=415581 count=36864
+tensor stage3.down.b shape=128 offset=452445 count=128
+tensor stage3.b0.c1.w shape=128x128x3 offset=452573 count=49152
+tensor stage3.b0.c1.b shape=128 offset=501725 count=128
+tensor stage3.b0.c2.w shape=128x128x3 offset=501853 count=49152
+tensor stage3.b0.c2.b shape=128 offset=551005 count=128
+tensor stage3.b0.fc1w shape=16x128 offset=551133 count=2048
+tensor stage3.b0.fc1b shape=16 offset=553181 count=16
+tensor stage3.b0.fc2w shape=128x16 offset=553197 count=2048
+tensor stage3.b0.fc2b shape=128 offset=555245 count=128
+tensor stage3.b1.c1.w shape=128x128x3 offset=555373 count=49152
+tensor stage3.b1.c1.b shape=128 offset=604525 count=128
+tensor stage3.b1.c2.w shape=128x128x3 offset=604653 count=49152
+tensor stage3.b1.c2.b shape=128 offset=653805 count=128
+tensor stage3.b1.fc1w shape=16x128 offset=653933 count=2048
+tensor stage3.b1.fc1b shape=16 offset=655981 count=16
+tensor stage3.b1.fc2w shape=128x16 offset=655997 count=2048
+tensor stage3.b1.fc2b shape=128 offset=658045 count=128
+tensor stage3.b2.c1.w shape=128x128x3 offset=658173 count=49152
+tensor stage3.b2.c1.b shape=128 offset=707325 count=128
+tensor stage3.b2.c2.w shape=128x128x3 offset=707453 count=49152
+tensor stage3.b2.c2.b shape=128 offset=756605 count=128
+tensor stage3.b2.fc1w shape=16x128 offset=756733 count=2048
+tensor stage3.b2.fc1b shape=16 offset=758781 count=16
+tensor stage3.b2.fc2w shape=128x16 offset=758797 count=2048
+tensor stage3.b2.fc2b shape=128 offset=760845 count=128
+tensor head1.w shape=192x280 offset=760973 count=53760
+tensor head1.b shape=192 offset=814733 count=192
+tensor head2.w shape=4x192 offset=814925 count=768
+tensor head2.b shape=4 offset=815693 count=4
+ops: 105
+op aux_affine_gelu w=aux_embed.w b=aux_embed.b
+op conv1d w=stem.w b=stem.b stride=2 pad=6 dilation=1
+op gelu
+op conv1d w=stage0.down.w b=stage0.down.b stride=2 pad=1 dilation=1
+op gelu
+op push
+op conv1d w=stage0.b0.c1.w b=stage0.b0.c1.b stride=1 pad=1 dilation=1
+op gelu
+op conv1d w=stage0.b0.c2.w b=stage0.b0.c2.b stride=1 pad=1 dilation=1
+op se fc1w=stage0.b0.fc1w fc1b=stage0.b0.fc1b fc2w=stage0.b0.fc2w fc2b=stage0.b0.fc2b
+op add_pop
+op gelu
+op push
+op conv1d w=stage0.b1.c1.w b=stage0.b1.c1.b stride=1 pad=2 dilation=2
+op gelu
+op conv1d w=stage0.b1.c2.w b=stage0.b1.c2.b stride=1 pad=2 dilation=2
+op se fc1w=stage0.b1.fc1w fc1b=stage0.b1.fc1b fc2w=stage0.b1.fc2w fc2b=stage0.b1.fc2b
+op add_pop
+op gelu
+op push
+op conv1d w=stage0.b2.c1.w b=stage0.b2.c1.b stride=1 pad=4 dilation=4
+op gelu
+op conv1d w=stage0.b2.c2.w b=stage0.b2.c2.b stride=1 pad=4 dilation=4
+op se fc1w=stage0.b2.fc1w fc1b=stage0.b2.fc1b fc2w=stage0.b2.fc2w fc2b=stage0.b2.fc2b
+op add_pop
+op gelu
+op conv1d w=stage1.down.w b=stage1.down.b stride=2 pad=1 dilation=1
+op gelu
+op push
+op conv1d w=stage1.b0.c1.w b=stage1.b0.c1.b stride=1 pad=1 dilation=1
+op gelu
+op conv1d w=stage1.b0.c2.w b=stage1.b0.c2.b stride=1 pad=1 dilation=1
+op se fc1w=stage1.b0.fc1w fc1b=stage1.b0.fc1b fc2w=stage1.b0.fc2w fc2b=stage1.b0.fc2b
+op add_pop
+op gelu
+op push
+op conv1d w=stage1.b1.c1.w b=stage1.b1.c1.b stride=1 pad=2 dilation=2
+op gelu
+op conv1d w=stage1.b1.c2.w b=stage1.b1.c2.b stride=1 pad=2 dilation=2
+op se fc1w=stage1.b1.fc1w fc1b=stage1.b1.fc1b fc2w=stage1.b1.fc2w fc2b=stage1.b1.fc2b
+op add_pop
+op gelu
+op push
+op conv1d w=stage1.b2.c1.w b=stage1.b2.c1.b stride=1 pad=4 dilation=4
+op gelu
+op conv1d w=stage1.b2.c2.w b=stage1.b2.c2.b stride=1 pad=4 dilation=4
+op se fc1w=stage1.b2.fc1w fc1b=stage1.b2.fc1b fc2w=stage1.b2.fc2w fc2b=stage1.b2.fc2b
+op add_pop
+op gelu
+op conv1d w=stage2.down.w b=stage2.down.b stride=2 pad=1 dilation=1
+op gelu
+op push
+op conv1d w=stage2.b0.c1.w b=stage2.b0.c1.b stride=1 pad=1 dilation=1
+op gelu
+op conv1d w=stage2.b0.c2.w b=stage2.b0.c2.b stride=1 pad=1 dilation=1
+op se fc1w=stage2.b0.fc1w fc1b=stage2.b0.fc1b fc2w=stage2.b0.fc2w fc2b=stage2.b0.fc2b
+op add_pop
+op gelu
+op push
+op conv1d w=stage2.b1.c1.w b=stage2.b1.c1.b stride=1 pad=2 dilation=2
+op gelu
+op conv1d w=stage2.b1.c2.w b=stage2.b1.c2.b stride=1 pad=2 dilation=2
+op se fc1w=stage2.b1.fc1w fc1b=stage2.b1.fc1b fc2w=stage2.b1.fc2w fc2b=stage2.b1.fc2b
+op add_pop
+op gelu
+op push
+op conv1d w=stage2.b2.c1.w b=stage2.b2.c1.b stride=1 pad=4 dilation=4
+op gelu
+op conv1d w=stage2.b2.c2.w b=stage2.b2.c2.b stride=1 pad=4 dilation=4
+op se fc1w=stage2.b2.fc1w fc1b=stage2.b2.fc1b fc2w=stage2.b2.fc2w fc2b=stage2.b2.fc2b
+op add_pop
+op gelu
+op push
+op conv1d w=stage2.b3.c1.w b=stage2.b3.c1.b stride=1 pad=8 dilation=8
+op gelu
+op conv1d w=stage2.b3.c2.w b=stage2.b3.c2.b stride=1 pad=8 dilation=8
+op se fc1w=stage2.b3.fc1w fc1b=stage2.b3.fc1b fc2w=stage2.b3.fc2w fc2b=stage2.b3.fc2b
+op add_pop
+op gelu
+op conv1d w=stage3.down.w b=stage3.down.b stride=2 pad=1 dilation=1
+op gelu
+op push
+op conv1d w=stage3.b0.c1.w b=stage3.b0.c1.b stride=1 pad=1 dilation=1
+op gelu
+op conv1d w=stage3.b0.c2.w b=stage3.b0.c2.b stride=1 pad=1 dilation=1
+op se fc1w=stage3.b0.fc1w fc1b=stage3.b0.fc1b fc2w=stage3.b0.fc2w fc2b=stage3.b0.fc2b
+op add_pop
+op gelu
+op push
+op conv1d w=stage3.b1.c1.w b=stage3.b1.c1.b stride=1 pad=2 dilation=2
+op gelu
+op conv1d w=stage3.b1.c2.w b=stage3.b1.c2.b stride=1 pad=2 dilation=2
+op se fc1w=stage3.b1.fc1w fc1b=stage3.b1.fc1b fc2w=stage3.b1.fc2w fc2b=stage3.b1.fc2b
+op add_pop
+op gelu
+op push
+op conv1d w=stage3.b2.c1.w b=stage3.b2.c1.b stride=1 pad=4 dilation=4
+op gelu
+op conv1d w=stage3.b2.c2.w b=stage3.b2.c2.b stride=1 pad=4 dilation=4
+op se fc1w=stage3.b2.fc1w fc1b=stage3.b2.fc1b fc2w=stage3.b2.fc2w fc2b=stage3.b2.fc2b
+op add_pop
+op gelu
+op pool_concat
+op linear_gelu w=head1.w b=head1.b
+op linear w=head2.w b=head2.b

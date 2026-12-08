@@ -55,11 +55,11 @@ def main() -> int:
         key = re.sub(r"__s\d+(?:__nz[\d.]+)?$", "", name)
         nz_tag = "__nz" if re.search(r"__nz[\d.]+$", name) else ""
         families.setdefault(key + nz_tag, []).append(d)
-    # round-2 deepnarrow streaming nz s42 completes that family
+    # round-2 deepnarrow streaming nz s42 completes ONLY its exact-config family
     r2_dn = r2 / "deepnarrow__streaming__aug-strong__fus1__sqrt_inverse__ls0.05__ep70__s42__nz0.5"
-    for key in list(families):
-        if key.startswith("deepnarrow__streaming") and key.endswith("__nz") and r2_dn.exists():
-            families[key] = [r2_dn] + families[key]
+    r2_dn_key = "deepnarrow__streaming__aug-strong__fus1__sqrt_inverse__ls0.05__ep70__nz"
+    if r2_dn_key in families and r2_dn.exists():
+        families[r2_dn_key] = [r2_dn] + families[r2_dn_key]
 
     out = {"families": {}}
     for fam, dirs in sorted(families.items()):
