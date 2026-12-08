@@ -94,6 +94,8 @@ def main() -> int:
     ap.add_argument("--max-beats", type=int, default=12000, help="subsample per cohort for speed (stratified)")
     ap.add_argument("--out", default="artifacts/metrics/wave7_noise_eval.json")
     ap.add_argument("--models", nargs="+", default=["sphygmos", "control"])
+    ap.add_argument("--sphygmos-checkpoint", default="assets/checkpoints/sphygmos_offline_final.pt",
+                    help="sphygmos checkpoint to evaluate (round-2 winners get verified here)")
     args = ap.parse_args()
 
     torch.set_num_threads(4)
@@ -101,7 +103,7 @@ def main() -> int:
     # load models: sphygmos = canonical offline final s42 (single seed, deterministic);
     # control = wave-5 9.5k CNN (best_cnn1d)
     models = {}
-    ck = torch.load("assets/checkpoints/sphygmos_offline_final.pt", map_location="cpu", weights_only=False)
+    ck = torch.load(args.sphygmos_checkpoint, map_location="cpu", weights_only=False)
     cfg = SphygmosConfig.from_dict(ck["model_payload"]["sphygmos_config"])
     sph = SphygmosNet(cfg)
     sph.load_state_dict(ck["model_state_dict"])
