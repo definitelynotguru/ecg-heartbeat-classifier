@@ -191,6 +191,16 @@ class SphygmosNet(nn.Module):
         mx = h.amax(dim=2)
         return torch.cat([avg, mx], dim=1)
 
+    @property
+    def classifier(self) -> nn.Module:
+        """Alias for the MLP head; exposes the interface the enrollment harness expects."""
+        return self.head
+
+    def extract_embedding(self, x: torch.Tensor, aux: torch.Tensor) -> torch.Tensor:
+        """Fused backbone + aux embedding, pre-head (enrollment fine-tunes the head on top of this)."""
+        feat = self.extract_features(x)
+        return torch.cat([feat, self.aux_net(aux)], dim=1)
+
     def forward(self, x: torch.Tensor, aux: torch.Tensor | None = None) -> torch.Tensor:
         feat = self.extract_features(x)
         if aux is None:
