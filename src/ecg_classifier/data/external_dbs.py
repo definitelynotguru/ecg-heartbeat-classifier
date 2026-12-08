@@ -94,6 +94,8 @@ def prepare_external_database(
     raw_dir: str | Path,
     processed_path: str | Path,
     metadata_path: str | Path,
+    allow_ari_fallback: bool = False,
+    record_ids: list[str] | None = None,
     target_fs: int = 360,
     pre_samples: int = 90,
     post_samples: int = 166,
@@ -114,7 +116,7 @@ def prepare_external_database(
     proc_p.parent.mkdir(parents=True, exist_ok=True)
     meta_p.parent.mkdir(parents=True, exist_ok=True)
 
-    rec_list = wfdb.get_record_list(db_name)
+    rec_list = record_ids if record_ids is not None else wfdb.get_record_list(db_name)
     logger.info("Preparing external database %s (%d records)...", db_name, len(rec_list))
 
     # Download any missing records cleanly via wfdb.dl_database.
@@ -138,8 +140,12 @@ def prepare_external_database(
                 ann = wfdb.rdann(rec_base, "atr")
                 ann_ext = "atr"
             except Exception:
+                if not allow_ari_fallback:
+                    raise
                 # some databases (e.g. SDDB) distribute a subset of records with only
-                # the secondary annotator's labels (.ari); provenance is recorded per record
+                # the secondary annotator's labels (.ari). WARNING: for SDDB these are
+                # UNAUDITED machine annotations (the audited set is .atr) — suitable for
+                # signal exploration, not reference-quality evaluation.
                 ann = wfdb.rdann(rec_base, "ari")
                 ann_ext = "ari"
         except Exception as exc:
