@@ -69,3 +69,72 @@ def augment_batch(
     out = out + wander
 
     return out
+
+
+def load_nstdb_noise_tensors(
+    nstdb_dir: str,
+    device: torch.device | str,
+    noise_types: tuple[str, ...] = ("bw", "em", "ma"),
+) -> dict[str, torch.Tensor]:
+    """Load PhysioNet NSTDB noise records as torch tensors for on-device augmentation.
+
+    Each record is a 2-channel 360 Hz noise-only recording (~30 min). We use channel 0
+    and resample nothing: beat windows are already at 360 Hz in this repo's pipeline.
+    """
+    import wfdb  # local import: wfdb is a data-pipeline dep, not needed at inference time
+
+    from pathlib import Path
+
+    out: dict[str, torch.Tensor] = {}
+    for nt in noise_types:
+        rec = wfdb.rdrecord(str(Path(nstdb_dir) / nt))
+        sig = rec.p_signal[:, 0].astype("float32")
+        out[nt] = torch.from_numpy(sig).to(device)
+    return out
+
+
+def augment_nstdb_batch(
+    x: torch.Tensor,
+    noise_bank: dict[str, torch.Tensor],
+    snr_lo: float = 0.0,
+    snr_hi: float = 24.0,
+    prob: float = 0.5,
+    generator: torch.Generator | None = None,
+) -> torch.Tensor:
+    """Add real NSTDB noise segments at randomized SNR to the raw waveform channel.
+
+    x: (B, C, L) batch, z-scored beats. For each element, with probability `prob`,
+    pick a random noise type, a random offset, scale the noise segment to a uniform-random
+    SNR in [snr_lo, snr_hi] dB relative to that element's channel-0 power, and add.
+    The template-residual channel is left unchanged (it is derived from template
+    subtraction, which partially suppresses exactly this noise — documented approximation).
+    """
+    b, c, length = x.shape
+    device = x.device
+    out = x.clone()
+
+    keys = sorted(noise_bank.keys())
+    ntypes = len(keys)
+    type_idx = torch.randint(0, ntypes, (b,), device=device, generator=generator)
+    apply_mask = (torch.rand(b, device=device, generator=generator) < prob).float()
+
+    # per-element SNR in dB and linear scale factors
+    snrs = torch.rand(b, device=device, generator=generator) * (snr_hi - snr_lo) + snr_lo
+    ratios = torch.pow(torch.tensor(10.0, device=device), snrs / 10.0)
+
+    p_sig = x[:, 0, :].pow(2).mean(dim=1) + 1e-12
+
+    noise_batch = torch.zeros(b, length, device=device)
+    for k_i, key in enumerate(keys):
+        bank = noise_bank[key]
+        members = torch.nonzero(type_idx == k_i).flatten()
+        if members.numel() == 0:
+            continue
+        starts = torch.randint(0, bank.numel() - length, (members.numel(),), device=device, generator=generator)
+        idx_grid = starts[:, None] + torch.arange(length, device=device)[None, :]
+        noise_batch[members] = bank[idx_grid]
+
+    p_noise = noise_batch.pow(2).mean(dim=1) + 1e-12
+    scales = torch.sqrt(p_sig / (ratios * p_noise)) * apply_mask
+    out[:, 0, :] = out[:, 0, :] + noise_batch * scales[:, None]
+    return out

@@ -34,7 +34,7 @@ from ecg_classifier.evaluation.thresholds import tune_class_multipliers_patient_
 from ecg_classifier.data.streaming import build_streaming_partition
 from ecg_classifier.models.cnn1d import ECGCNN1D
 from ecg_classifier.models.sphygmosnet import SphygmosConfig, SphygmosNet
-from ecg_classifier.training.augment import augment_batch
+from ecg_classifier.training.augment import augment_batch, augment_nstdb_batch, load_nstdb_noise_tensors
 from ecg_classifier.training.losses import compute_class_weights
 from ecg_classifier.training.train import set_global_seed
 
@@ -171,6 +171,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--variant", default="canonical", choices=list(VARIANTS.keys()))
     ap.add_argument("--aug", default="light", choices=["none", "light", "strong"])
+    ap.add_argument("--noise-aug", type=float, default=0.0,
+                    help="probability of adding a real NSTDB noise segment per beat (0=off); SNR uniform in [0,24] dB")
+    ap.add_argument("--nstdb-dir", default="data/raw/nstdb")
     ap.add_argument("--fusion", type=int, default=1, help="use same-record fusion synthesis (1) or not (0)")
     ap.add_argument("--loss", default="sqrt_inverse", choices=["sqrt_inverse", "focal_sqrt_inverse", "unweighted"])
     ap.add_argument("--label-smoothing", type=float, default=0.05)
@@ -198,6 +201,11 @@ def main() -> None:
     if device.type == "cpu":
         torch.set_num_threads(min(4, torch.get_num_threads()))
     use_amp = bool(args.amp) and device.type == "cuda"
+
+    noise_bank = None
+    if args.noise_aug > 0.0:
+        noise_bank = load_nstdb_noise_tensors(args.nstdb_dir, device)
+        logger.info("NSTDB noise augmentation enabled: p=%.2f types=%s", args.noise_aug, sorted(noise_bank))
     logger.info("device=%s amp=%s variant=%s aug=%s fusion=%d seed=%d", device, use_amp, args.variant, args.aug, args.fusion, args.seed)
 
     t_data0 = time.perf_counter()
@@ -285,6 +293,8 @@ def main() -> None:
             yb = ytr_t[idx]
             if args.aug != "none":
                 xb = augment_batch(xb, strength=args.aug, generator=gen)
+            if noise_bank is not None:
+                xb = augment_nstdb_batch(xb, noise_bank, prob=args.noise_aug, generator=gen)
             for g in opt.param_groups:
                 g["lr"] = lr_at(step)
             opt.zero_grad(set_to_none=True)
@@ -324,6 +334,7 @@ def main() -> None:
                 "metadata": {
                     "variant": args.variant,
                     "aug": args.aug,
+                    "noise_aug": args.noise_aug,
                     "fusion": args.fusion,
                     "loss": args.loss,
                     "label_smoothing": args.label_smoothing,

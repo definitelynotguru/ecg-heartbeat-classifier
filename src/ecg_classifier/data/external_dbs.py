@@ -118,7 +118,10 @@ def prepare_external_database(
     logger.info("Preparing external database %s (%d records)...", db_name, len(rec_list))
 
     # Download any missing records cleanly via wfdb.dl_database.
-    missing = [r for r in rec_list if not ((raw_p / f"{r}.hea").exists() and (raw_p / f"{r}.dat").exists() and (raw_p / f"{r}.atr").exists())]
+    def _ann_present(rec: str) -> bool:
+        return (raw_p / f"{rec}.atr").exists() or (raw_p / f"{rec}.ari").exists()
+
+    missing = [r for r in rec_list if not ((raw_p / f"{r}.hea").exists() and (raw_p / f"{r}.dat").exists() and _ann_present(r))]
     if missing:
         logger.info("Downloading %d missing records from PhysioNet '%s'...", len(missing), db_name)
         wfdb.dl_database(db_name, dl_dir=str(raw_p), records=missing, keep_subdirs=False, overwrite=False)
@@ -131,7 +134,14 @@ def prepare_external_database(
         rec_base = str(raw_p / rec_id)
         try:
             rec = wfdb.rdrecord(rec_base)
-            ann = wfdb.rdann(rec_base, "atr")
+            try:
+                ann = wfdb.rdann(rec_base, "atr")
+                ann_ext = "atr"
+            except Exception:
+                # some databases (e.g. SDDB) distribute a subset of records with only
+                # the secondary annotator's labels (.ari); provenance is recorded per record
+                ann = wfdb.rdann(rec_base, "ari")
+                ann_ext = "ari"
         except Exception as exc:
             logger.warning("Failed to load %s/%s: %s", db_name, rec_id, exc)
             failed_records.append(rec_id)
