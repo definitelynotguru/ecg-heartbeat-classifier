@@ -102,6 +102,10 @@ def screen_configs() -> list[dict[str, Any]]:
     # R3-4: canonical offline + noise x2 more seeds (offline ensemble completeness)
     for s in (43, 44):
         cfgs.append(dict(base, variant="canonical", contract="offline", aug="strong", fusion=1, label_smoothing=0.05, epochs=70, seed=s, noise_aug=0.5))
+    # R3-5: inversion+nz replication — round-2 s42 posted F-class F1 0.338 on DS2 (4x anything ever
+    # measured) plus the best DS2 MF1 single; one seed and a 3-way confound demand replication
+    for s in (43, 44):
+        cfgs.append(dict(base, variant="canonical", contract="offline", aug="none", fusion=0, label_smoothing=0.0, epochs=70, seed=s, noise_aug=0.5))
     return cfgs
 
 
