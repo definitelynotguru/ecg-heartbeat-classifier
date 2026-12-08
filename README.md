@@ -194,7 +194,170 @@ The mechanism-level autopsy is the interesting part: on a typical record, **zero
 
 ---
 
-## 7. Engineering speedups, methodology & honest limits
+## 7. Wave 7 — stress tests, new cohorts, and the improvement loop
+
+Wave 7 expands the evaluation surface beyond clean-cohort classification: real-noise stress tests,
+a corruption battery, end-to-end engine noise injection, a fourth external database (SDDB, sudden-death
+24h recordings), and a second GPU training round driven by what scored worst.
+
+### Noise stress (NSTDB noise injected into unseen-patient beats, DS2 strict)
+
+Real baseline-wander / electrode-motion / muscle-artifact noise segments scaled to target SNR.
+
+| noise | model | clean | 24 dB | 12 dB | 0 dB | −6 dB |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| baseline wander | SphygmosNet-1M (round-1, clean-trained) | 0.679 | 0.685 | 0.707 | 0.656 | 0.560 |
+| baseline wander | **SphygmosNet noise-trained (deployed winner)** | **0.713** | 0.716 | 0.708 | **0.741** | **0.691** |
+| baseline wander | control CNN 9.5k | 0.493 | 0.493 | 0.488 | 0.384 | 0.188 |
+| electrode motion | SphygmosNet-1M (round-1) | 0.679 | 0.682 | 0.704 | 0.662 | 0.605 |
+| electrode motion | **SphygmosNet noise-trained (deployed winner)** | **0.713** | 0.710 | 0.720 | **0.722** | **0.698** |
+| electrode motion | control CNN 9.5k | 0.493 | 0.492 | 0.491 | 0.391 | 0.244 |
+
+SphygmosNet degrades gracefully to 0 dB everywhere; at −6 dB (noise 4x signal power) the clean-trained
+model holds 0.56-0.62 where the control collapses to 0.19-0.24. The noise-trained deployment winner is
+nearly flat across the entire SNR range: 0.69-0.72 even at −6 dB. (Absolute values use a class-rebalanced
+subsample for pairwise consistency; deltas within each arm are the meaningful quantity.)
+
+### Corruption battery (DS2 strict, deviation from clean macro F1)
+
+Seven corruption families at graded severities. SphygmosNet is powerline-immune (flat 0.635-0.642
+across all 50/60 Hz severities while the control collapses 0.53 to 0.24), quantization-invariant down
+to 4-bit, jitter-invariant, graceful under clipping/time-warp; polarity inversion is the only mild cost
+(-0.018). Amplitude/DC corruptions are invariant-by-construction under per-beat z-scoring (excluded by design).
+
+### End-to-end engine stress (noise injected into the RAW signal, full C++ chain)
+
+Detection recall stays 0.996 for baseline-wander and muscle artifact at all SNRs through the real
+deployed chain. Electrode motion is the one real threat: detection precision drops to 0.77-0.83 at
+extreme SNR (spurious detections). Documented as a known limit.
+
+### SDDB — the hardest cohort, and the label-quality trap
+
+SDDB ships with audited (.atr) and unaudited machine (.ari) annotations. The .ari files flatline ectopy
+(record 32: 13.4% paced beats in .atr vs ~0% in .ari) — evaluating against them punishes the model for
+detecting the beats the labels miss. All SDDB numbers here use the 12 audited records only (771k beats).
+
+| configuration | macro F1 | MCC | accuracy | V F1 |
+| :--- | ---: | ---: | ---: | ---: |
+| offline ens3 cold-start | 0.429 | 0.484 | 0.920 | 0.706 |
+| streaming ens3 cold-start | 0.398 | 0.513 | 0.943 | 0.572 |
+| offline + 5-min enrollment | 0.464* | 0.719 | 0.972 | 0.795 |
+
+*enrollment MF1 is computed on present-class basis over fewer patients; MCC is the paired comparison.
+5-minute labeled enrollment rescue: MCC 0.506 -> 0.719 (+0.213) on identical post-enrollment beats.
+
+### Streaming vs offline contract (3-seed ensembles, raw argmax)
+
+| cohort | offline ens3 MF1 | streaming ens3 MF1 | delta |
+| :--- | ---: | ---: | ---: |
+| DS2 strict | 0.656 | 0.703 | +0.048 |
+| INCART | 0.623 | 0.648 | +0.025 |
+| EDB | 0.499 | 0.449 | -0.050 |
+| SDDB | 0.429 | 0.398 | -0.032 (MCC +0.029 to streaming) |
+
+The strict-causal contract wins the two primary cross-hospital evaluations. Its cost is concentrated
+in V sensitivity on extreme-morphology cohorts.
+
+### Deployment artifact corrections
+
+- The engine originally shipped validation-tuned class multipliers baked into the exported weights.
+  Wave-6's own cross-hospital evidence says tuning does not transfer; wave-7 system-level measurement
+  confirms raw argmax beats tuned end-to-end (rec 200: MF1 0.529 vs 0.478). The shipped weights are
+  now raw, and `--weights` accepts comma-separated prefixes for probability-averaged seed-ensemble
+  inference (validated to 6.7e-07; 0.74 ms/beat for 3 members).
+- Streaming features depend on full per-record beat history: any evaluation that subsamples beats
+  before building them fabricates RR gaps (scored 0.32 where truth is 0.73 — caught by control
+  experiment). The evaluator builds full, then subsamples.
+
+### Round-2 improvement grid (Tesla T4)
+
+### Round-2 improvement grid — noise augmentation is the biggest lever found in either round (Tesla T4, 9 runs)
+
+Headline scores (raw argmax, macro F1 / MCC):
+
+| arm | DS2 | INCART | EDB |
+| :--- | ---: | ---: | ---: |
+| widek5 replication, mean of 3 seeds | **0.678** | 0.597 | 0.510 |
+| inversion-combo + noise-aug | **0.700** / 0.769 | 0.624 / 0.849 | 0.481 |
+| canonical + noise-aug | 0.658 / 0.736 | 0.622 / 0.856 | **0.516** |
+| widek5 streaming | 0.632 | **0.641** | 0.428 |
+| deepnarrow streaming + noise-aug | 0.692 / 0.748 | 0.627 / 0.845 | 0.454 |
+
+Verified causal contribution of noise augmentation (paired patient bootstrap, same seed/architecture,
+only training noise differs): **DS2 patient-mean +0.033 MF1 [+0.010, +0.060], P=1.000 — definitive**;
+INCART +0.003 [-0.015, +0.022] — neutral on clean signals. Noise augmentation's cross-hospital value
+is robustness under noise, not clean discrimination. Under real NSTDB noise the same comparison is not
+close: +0.13 MF1 at -6 dB baseline wander, and the noise-trained curve is nearly flat across the entire
+SNR range where the clean-trained model degrades.
+
+Honest caveats, measured not speculated:
+
+- The round-1 "inversion" story (validation losers generalize better) is dead: inversion-clean is
+  mediocre (DS2 0.574). What looked like fusion/label-smoothing effects was noise; the real effect was
+  noise robustness all along.
+- inversion+nz's DS2 MF1 edge comes entirely from an F-class anomaly (F1 0.338, 4x anything ever
+  measured, one seed, three-way confound). On clinically real classes canonical+noise-aug matches or
+  beats it. Replication seeds are the arbiter (round-3).
+- Per-patient heterogeneity: noise augmentation improves the median DS2 patient (0.715 -> 0.741) and
+  lifts the worst-case floor (0.366 -> 0.467), but on INCART it is a per-patient coin flip — pooled
+  gains hide heterogeneity.
+- Noise augmentation does not rescue SDDB cold-start (streaming-nz MF1 0.404 vs 0.398): the
+  sudden-death gap is morphology shift, not noise sensitivity. Only labeled enrollment closes it.
+  Different failure modes need different interventions.
+
+### Calibration and abstention — confidence quality is a separate axis
+
+| arm | DS2 ECE | INCART ECE |
+| :--- | ---: | ---: |
+| canonical (label-smoothed) | 0.139-0.148 | 0.143-0.149 |
+| inversion+nz (no smoothing) | **0.017** | **0.005** |
+
+Label-smoothed models are systematically underconfident (fixable to ECE 0.02-0.03 with validation-fit
+temperature T≈0.47, and the fix transfers to unseen hospitals). The inversion arm is calibrated out of
+the box. Abstention cashes it out: ranking beats by confidence and acting only on the most-confident
+half yields **99.3% accuracy on DS2 and 99.9% on INCART** — the review-budget workflow the dashboard
+simulates is not cosmetic.
+
+### Test-time augmentation — a clean negative
+
+TTA-5 (mean probs over ±4/±8-sample shifts) changes MF1 by -0.0004/-0.0009 on DS2/INCART.
+Shift-invariance is already baked in by training augmentation; the deployment engine correctly stays
+single-shot.
+
+### Round-3 grid — winner selection by pre-registered rule (14 runs, 68.1 GPU-minutes, zero failures)
+
+The selection rule was registered before results: a streaming ensemble must beat the incumbent
+(round-1 streaming ens3, DS2 0.703 / INCART 0.648) with bootstrap P>0.9 on at least one primary
+cohort and no regression on the other.
+
+| family (seed ensemble) | DS2 MF1 | INCART MF1 | EDB MF1 |
+| :--- | ---: | ---: | ---: |
+| **deepnarrow streaming+nz ens3 — WINNER** | **0.7118** | 0.6668 | 0.4688 |
+| inversion streaming+nz ens3 | 0.6981 | 0.6428 | 0.4008 |
+| widek5 streaming+nz ens3 | 0.6598 | **0.6679** | 0.4580 |
+| canonical offline+nz ens2 | 0.6728 | 0.6374 | 0.4981 |
+| inversion offline+nz ens2 | 0.5762 | 0.6357 | 0.4941 |
+| round-1 streaming ens3 (incumbent) | 0.7030 | 0.6480 | 0.4490 |
+
+Winner bootstrap vs incumbent (paired patients): INCART +0.014 MF1 [+0.005, +0.024] P=1.000;
+DS2 -0.001 [-0.023, +0.020] — neutral, no regression evidence. The winner ships as the deployment
+artifact: exported to the C++ engine, validated end-to-end on the trained weights (2592/2592 exact
+R-peaks, max probability deviation 1.4e-06, 0.22 ms/beat), and committed to `assets/exported/`.
+
+Replication verdicts:
+
+- The inversion+nz offline replication **fails** (seeds 43/44: DS2 0.58/0.63 vs s42's 0.700 — seed
+  luck), and inversion streaming ensembles regress patient-level (INCART bootstrap P=0.040).
+  Inversion is dead as a deployment direction.
+- The F-class breakthrough replicates but reattributes: noise-augmented streaming seeds detect fusion
+  consistently (F1 0.34 x3, ensemble 0.395) — but round-1 streaming already hit 0.375. The mechanism
+  is the streaming contract's causal template-residual channel, which exposes exactly what fusion
+  beats are: deviations from the patient's own morphology template. Noise augmentation's real
+  F-effect is seed-consistency (round-1 seeds swung 0.17-0.37).
+- Enrollment rescue generalizes: INCART cold-start MF1 0.625/MCC 0.842 becomes enrolled 0.726/0.926,
+  and 5 minutes of labeled beats essentially fixes the S-class problem there (S F1 0.53 -> 0.84).
+
+## 8. Engineering speedups, methodology & honest limits
 
 - **12.2× CPU inference speedup:** on a `9.5k`-parameter 1D CNN, default multi-thread OpenMP barrier synchronization costs far more than the convolution math. `torch.set_num_threads(1)` cut single-beat latency `0.916 ms → 0.075 ms`. The C++ engine then made the *million-parameter* model faster than that (`0.282 ms`) — the lesson generalizes: small-model latency is dominated by runtime overhead, not arithmetic.
 - **Fusion synthesis vs. oversampling control:** a matched `+2,000` simple `F` oversampling control overfit validation and collapsed to `0.0%` `F` sensitivity on unseen patients, while same-record `N/V` blending holds `31.2% ± 2.7%` `F` Se across 3 seeds — and at 1M-param scale the fusion ablation is worth `0.104` validation macro F1.
@@ -204,7 +367,7 @@ The mechanism-level autopsy is the interesting part: on a typical record, **zero
 
 ---
 
-## 8. Quickstart (runs on any CPU)
+## 9. Quickstart (runs on any CPU)
 
 ```bash
 git clone https://github.com/definitelynotguru/ecg-heartbeat-classifier.git
@@ -244,7 +407,7 @@ python scripts/smoke_test.py    # end-to-end load -> train -> checkpoint -> pred
 
 ---
 
-## 9. Project layout
+## 10. Project layout
 
 ```text
 ecg-heartbeat-classifier/
