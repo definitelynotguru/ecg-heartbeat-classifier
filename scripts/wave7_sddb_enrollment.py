@@ -34,9 +34,33 @@ def summarize(y_true, y_pred, tag):
 
 def main() -> int:
     torch.set_num_threads(4)
-    print("loading sddb partition (1.7M beats, takes a minute)...", flush=True)
-    part = load_partition(ROOT / "data/processed/sddb.npz")
-    print(f"loaded: {len(part.y)} beats", flush=True)
+    print("loading sddb partition with per-record eval caps...", flush=True)
+    import numpy as np
+    from ecg_classifier.data.dataset import BeatPartition
+
+    z = np.load(ROOT / "data/processed/sddb.npz", allow_pickle=True)
+    rec_ids = z["record_ids"]
+    r_peaks = z["r_peaks"]
+    rng = np.random.default_rng(42)
+    keep_parts = []
+    max_eval_per_record = 2000
+    enroll_cutoff = int(round(300.0 * 360.0))
+    for rec in sorted(set(rec_ids.tolist())):
+        idx = np.flatnonzero(rec_ids == rec)
+        t0 = int(r_peaks[idx].min())
+        enroll_mask = (r_peaks[idx] - t0) <= enroll_cutoff
+        enroll_idx = idx[enroll_mask]
+        eval_idx = idx[~enroll_mask]
+        if len(eval_idx) > max_eval_per_record:
+            eval_idx = np.sort(rng.choice(eval_idx, size=max_eval_per_record, replace=False))
+        keep_parts.append(np.concatenate([enroll_idx, eval_idx]))
+    keep = np.sort(np.concatenate(keep_parts))
+    part = BeatPartition(
+        X=z["X"][keep], y=z["y"][keep], record_ids=rec_ids[keep], subject_ids=z["subject_ids"][keep],
+        r_peaks=r_peaks[keep], raw_symbols=z["raw_symbols"][keep], rr_features=z["rr_features"][keep],
+        template_residuals=z["template_residuals"][keep], template_scalars=z["template_scalars"][keep],
+    )
+    print(f"capped partition: {len(part.y)} beats (enrollment windows intact, eval capped at {max_eval_per_record}/record)", flush=True)
 
     ck = torch.load(ROOT / "assets/checkpoints/sphygmos_offline_final.pt", map_location="cpu", weights_only=False)
     cfg = SphygmosConfig.from_dict(ck["model_payload"]["sphygmos_config"])
