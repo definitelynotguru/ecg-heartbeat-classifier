@@ -123,6 +123,12 @@ def infer(model, x, aux, batch=1024):
 
 
 def main() -> int:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--sphygmos-checkpoint", default="assets/checkpoints/sphygmos_offline_final.pt")
+    ap.add_argument("--out", default="artifacts/metrics/wave7_corruption_eval.json")
+    cli = ap.parse_args()
+
     torch.set_num_threads(6)
     rng = np.random.default_rng(42)
     z = np.load(ROOT / "data/processed/test.npz", allow_pickle=True)
@@ -136,7 +142,7 @@ def main() -> int:
         X, R, aux, y = X[idx], R[idx], aux[idx], y[idx]
     x2 = np.stack([X, R], axis=1)
 
-    sph = load_sphygmos(ROOT / "assets/checkpoints/sphygmos_offline_final.pt")
+    sph = load_sphygmos(ROOT / cli.sphygmos_checkpoint)
     from ecg_classifier.inference.predict import ECGPredictor
     control = ECGPredictor.from_checkpoint(ROOT / "artifacts/checkpoints/best_cnn1d.pt", device="cpu").model
 
@@ -162,7 +168,7 @@ def main() -> int:
             xc = apply_corruption(x2.copy(), name, lv, rng)
             score(f"{name}_L{lv}", xc)
 
-    out = ROOT / "artifacts/metrics/wave7_corruption_eval.json"
+    out = ROOT / cli.out
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(results, indent=2))
     print(f"wrote {out}", flush=True)
