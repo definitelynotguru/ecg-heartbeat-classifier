@@ -106,6 +106,11 @@ def screen_configs() -> list[dict[str, Any]]:
     # measured) plus the best DS2 MF1 single; one seed and a 3-way confound demand replication
     for s in (43, 44):
         cfgs.append(dict(base, variant="canonical", contract="offline", aug="none", fusion=0, label_smoothing=0.0, epochs=70, seed=s, noise_aug=0.5))
+    # R3-6: inversion+streaming+nz x3 seeds — if the inversion combo replicates offline, this is the
+    # deployment-critical question: does it hold under the strict-causal streaming contract?
+    # No existing run covers it (round-2 inversion was offline-only).
+    for s in (42, 43, 44):
+        cfgs.append(dict(base, variant="deepnarrow", contract="streaming", aug="none", fusion=0, label_smoothing=0.0, epochs=70, seed=s, noise_aug=0.5))
     return cfgs
 
 
